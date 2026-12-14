@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
-export type AppPage = 'terminal' | 'news' | 'brain' | 'lab' | 'backtest';
+export type AppPage = 'terminal' | 'aipro' | 'accounts' | 'news' | 'brain' | 'lab' | 'backtest';
 
 export type WorkspaceModuleKey =
   | 'news'
@@ -80,7 +80,16 @@ interface LayoutState {
 export function getPageFromUrl(): AppPage {
   if (typeof window === 'undefined') return 'terminal';
   const param = new URLSearchParams(window.location.search).get('page');
-  if (param === 'news' || param === 'brain' || param === 'lab' || param === 'backtest') return param;
+  if (
+    param === 'aipro' ||
+    param === 'accounts' ||
+    param === 'news' ||
+    param === 'brain' ||
+    param === 'lab' ||
+    param === 'backtest'
+  ) {
+    return param;
+  }
   return 'terminal';
 }
 

@@ -2,6 +2,7 @@ import { Fragment, Suspense, lazy, useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AiCopilotPanel } from '@/features/ai-copilot';
 import { useAutoTraderRunner } from '@/features/ai-copilot/autoTraderEngine';
+import { useAiProRunner } from '@/shared/ai-pro/aiProExecution';
 import { ChartPanel } from '@/features/chart-panel';
 import { MarketHeader } from '@/features/market-header';
 import { NewsPage, NewsRadarPanel } from '@/features/news-radar';
@@ -28,8 +29,16 @@ const NeuralBrainPage = lazy(() =>
 const BacktestLabPage = lazy(() =>
   import('@/features/backtest-lab').then((m) => ({ default: m.BacktestLabPage }))
 );
+const AiProStudioPage = lazy(() =>
+  import('@/features/ai-pro-studio').then((m) => ({ default: m.AiProStudioPage }))
+);
+const AiAccountRiskPage = lazy(() =>
+  import('@/features/ai-account-risk').then((m) => ({ default: m.AiAccountRiskPage }))
+);
 
 const TOOL_PAGES = {
+  aipro: { Component: AiProStudioPage, loadingText: '正在加载 AI Pro 策略工作室...' },
+  accounts: { Component: AiAccountRiskPage, loadingText: '正在加载 AI 资金子账户与风控中心...' },
   lab: { Component: HummingbirdLabPage, loadingText: '正在初始化 Three.js 3D 数字蜂鸟场景...' },
   brain: { Component: NeuralBrainPage, loadingText: '正在唤醒 3D AI 神经中枢...' },
   backtest: { Component: BacktestLabPage, loadingText: '正在加载量化策略回测实验室...' },
@@ -47,8 +56,9 @@ export function App() {
   const shouldRefreshNews = modules.news || activePage === 'news';
   const tool = isTradingPage || activePage === 'news' ? null : TOOL_PAGES[activePage];
 
-  // 在应用顶层常驻运行自动交易引擎，切换「交易台 / AI 大脑 / 3D 蜂鸟」时不中断盯盘
+  // 在应用顶层常驻运行自动交易引擎，切换「交易台 / AI Pro / AI 大脑 / 3D 蜂鸟」时不中断盯盘
   useAutoTraderRunner();
+  useAiProRunner();
 
   const topPanels = [
     modules.chart

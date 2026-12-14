@@ -27,6 +27,8 @@ export interface Position {
   source: OrderSource;
   aiReason?: string;
   triggerTitle?: string;
+  deploymentId?: string;
+  strategyName?: string;
   openedAt: number;
 }
 
@@ -44,6 +46,8 @@ export interface OpenOrder {
   source: OrderSource;
   aiReason?: string;
   triggerTitle?: string;
+  deploymentId?: string;
+  strategyName?: string;
   createdAt: number;
 }
 
@@ -71,6 +75,8 @@ export interface TradeRecord {
   takeProfit?: number;
   stopLoss?: number;
   triggerTitle?: string;
+  deploymentId?: string;
+  strategyName?: string;
 }
 
 export interface PlaceOrderInput {
@@ -86,6 +92,8 @@ export interface PlaceOrderInput {
   source?: OrderSource;
   aiReason?: string;
   triggerTitle?: string;
+  deploymentId?: string;
+  strategyName?: string;
   /** 内部标记：限价挂单触价成交按 Maker 费率计费 */
   isMakerFill?: boolean;
 }
@@ -150,6 +158,8 @@ export const usePaperStore = create<PaperTradingState>()(
           source = 'MANUAL',
           aiReason,
           triggerTitle,
+          deploymentId,
+          strategyName,
           isMakerFill = false,
         } = input;
 
@@ -181,6 +191,8 @@ export const usePaperStore = create<PaperTradingState>()(
             source,
             aiReason,
             triggerTitle,
+            deploymentId,
+            strategyName,
             createdAt: Date.now(),
           };
           set({
@@ -227,6 +239,8 @@ export const usePaperStore = create<PaperTradingState>()(
             source,
             aiReason: aiReason ?? prev.aiReason,
             triggerTitle: resolvedTrigger,
+            deploymentId: deploymentId ?? prev.deploymentId,
+            strategyName: strategyName ?? prev.strategyName,
           };
         } else {
           posId = `pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -246,6 +260,8 @@ export const usePaperStore = create<PaperTradingState>()(
               source,
               aiReason,
               triggerTitle,
+              deploymentId,
+              strategyName,
               openedAt: Date.now(),
             },
             ...nextPositions,
@@ -267,6 +283,8 @@ export const usePaperStore = create<PaperTradingState>()(
           takeProfit: resolvedTp,
           stopLoss: resolvedSl,
           triggerTitle: resolvedTrigger,
+          deploymentId,
+          strategyName,
         };
 
         set({
@@ -327,6 +345,8 @@ export const usePaperStore = create<PaperTradingState>()(
           takeProfit: target.takeProfit,
           stopLoss: breakevenStop,
           triggerTitle: target.triggerTitle,
+          deploymentId: target.deploymentId,
+          strategyName: target.strategyName,
         };
 
         set({
@@ -380,6 +400,8 @@ export const usePaperStore = create<PaperTradingState>()(
           takeProfit: target.takeProfit,
           stopLoss: target.stopLoss,
           triggerTitle: target.triggerTitle,
+          deploymentId: target.deploymentId,
+          strategyName: target.strategyName,
         };
 
         set({
@@ -432,6 +454,8 @@ export const usePaperStore = create<PaperTradingState>()(
               source: ord.source,
               aiReason: ord.aiReason ? `[限价触发] ${ord.aiReason}` : '限价挂单触价成交',
               triggerTitle: ord.triggerTitle,
+              deploymentId: ord.deploymentId,
+              strategyName: ord.strategyName,
               isMakerFill: true,
             });
           });

@@ -11,7 +11,7 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: 5174,
     proxy: {
       // 币安 U 本位合约公开 REST 接口
       '/binance-fapi': {

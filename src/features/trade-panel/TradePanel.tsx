@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { useMarketStore } from '@/shared/binance/marketStore';
+import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn, formatPrice, formatUsd } from '@/shared/lib/cn';
 import { springGentle, springSnappy } from '@/shared/motion/presets';
 import { type OrderType, usePaperStore } from '@/shared/paper-engine/paperStore';
@@ -18,6 +20,10 @@ export function TradePanel() {
 
   const availableBalance = usePaperStore((s) => s.availableBalance);
   const placeOrder = usePaperStore((s) => s.placeOrder);
+  const setActivePage = useLayoutStore((s) => s.setActivePage);
+  const runningSymbolDepCount = useAiProStore(
+    (s) => s.deployments.filter((d) => d.status === 'RUNNING' && d.symbol === activeSymbol).length
+  );
 
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
   const [leverage, setLeverage] = useState<number>(10);
@@ -91,6 +97,25 @@ export function TradePanel() {
 
   return (
     <section className="flex shrink-0 flex-col rounded-xl border border-border bg-card p-3.5">
+      {/* AI Pro 策略联动状态条 */}
+      <div className="mb-2.5 flex items-center justify-between gap-2 rounded-lg border border-ai/25 bg-ai/5 px-2.5 py-1.5 text-[11px]">
+        <span className="flex items-center gap-1.5 text-ai">
+          <Sparkles className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            {runningSymbolDepCount > 0
+              ? `AI Pro 托管中：${runningSymbolDepCount} 个 ${activeSymbol} 策略正在盯盘`
+              : `AI Pro 策略未托管 ${activeSymbol}`}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={() => setActivePage('aipro')}
+          className="shrink-0 font-medium text-ai hover:underline cursor-pointer"
+        >
+          管理策略 →
+        </button>
+      </div>
+
       {/* 头部：可折叠标题 + 市价/限价胶囊切换 */}
       <div className="flex items-center justify-between">
         <button

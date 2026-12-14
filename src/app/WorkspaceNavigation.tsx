@@ -1,15 +1,26 @@
 import type { MouseEvent } from 'react';
-import { BrainCircuit, ChartNoAxesCombined, FlaskConical, Newspaper, Sparkles } from 'lucide-react';
+import {
+  BrainCircuit,
+  ChartNoAxesCombined,
+  FlaskConical,
+  Newspaper,
+  ShieldCheck,
+  Sparkles,
+  Workflow,
+} from 'lucide-react';
+import { useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { type AppPage, useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn } from '@/shared/lib/cn';
 
 const PAGE_GROUPS = [
   [
     { page: 'terminal', label: '交易', Icon: ChartNoAxesCombined },
-    { page: 'news', label: '资讯', Icon: Newspaper },
+    { page: 'aipro', label: 'AI Pro', Icon: Workflow },
+    { page: 'accounts', label: '账户风控', Icon: ShieldCheck },
   ],
   [
     { page: 'backtest', label: '回测', Icon: FlaskConical },
+    { page: 'news', label: '资讯', Icon: Newspaper },
     { page: 'brain', label: '大脑', Icon: BrainCircuit },
     { page: 'lab', label: '蜂鸟', Icon: Sparkles },
   ],
@@ -27,6 +38,10 @@ function linkClass(active: boolean) {
 export function WorkspaceNavigation() {
   const activePage = useLayoutStore((s) => s.activePage);
   const setActivePage = useLayoutStore((s) => s.setActivePage);
+  const runningCount = useAiProStore(
+    (s) => s.deployments.filter((d) => d.status === 'RUNNING').length
+  );
+  const killSwitchActive = useAiProStore((s) => s.killSwitchActive);
 
   function navigate(event: MouseEvent<HTMLAnchorElement>, page: AppPage) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -35,7 +50,7 @@ export function WorkspaceNavigation() {
   }
 
   return (
-    <nav aria-label="工作台导航" className="w-14 min-h-0 overflow-y-auto border-r border-border bg-card px-1 py-2">
+    <nav aria-label="工作台导航" className="w-16 min-h-0 overflow-y-auto border-r border-border bg-card px-1 py-2">
       {PAGE_GROUPS.map((pages, index) => (
         <div key={pages[0].page} className={cn('flex flex-col gap-1', index > 0 && 'mt-2 border-t border-border pt-2')}>
           {pages.map(({ page, label, Icon }) => (
@@ -47,7 +62,15 @@ export function WorkspaceNavigation() {
               className={linkClass(activePage === page)}
             >
               <Icon className="size-[18px]" aria-hidden="true" />
-              {label}
+              <span>{label}</span>
+              {page === 'aipro' && runningCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-buy px-1 text-[9px] font-bold text-buy-foreground font-tabular">
+                  {runningCount}
+                </span>
+              )}
+              {page === 'accounts' && killSwitchActive && (
+                <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-sell" />
+              )}
             </a>
           ))}
         </div>

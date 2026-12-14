@@ -1,4 +1,5 @@
-import { Cpu, RefreshCw, RotateCcw, Wifi } from 'lucide-react';
+import { AlertOctagon, Cpu, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Wifi } from 'lucide-react';
+import { MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn, formatPrice, formatUsd } from '@/shared/lib/cn';
@@ -17,6 +18,14 @@ export function MarketHeader() {
   const resetDemoAccount = usePaperStore((s) => s.resetDemoAccount);
 
   const activePage = useLayoutStore((s) => s.activePage);
+  const setActivePage = useLayoutStore((s) => s.setActivePage);
+
+  const runningAiCount = useAiProStore(
+    (s) => s.deployments.filter((d) => d.status === 'RUNNING').length
+  );
+  const killSwitchActive = useAiProStore((s) => s.killSwitchActive);
+  const triggerKillSwitch = useAiProStore((s) => s.triggerKillSwitch);
+  const resetKillSwitch = useAiProStore((s) => s.resetKillSwitch);
 
   const currentTicker = tickers[activeSymbol];
   const isPositive = currentTicker.priceChangePercent >= 0;
@@ -44,12 +53,12 @@ export function MarketHeader() {
           </div>
           <div className="whitespace-nowrap">
             <div className="flex items-center gap-1.5 text-sm font-semibold tracking-tight text-foreground">
-              AI Futures
+              AIEX v2
               <span className="rounded bg-ai/20 px-1.5 py-0.5 text-[10px] font-medium text-ai">
-                DEMO
+                AI PRO
               </span>
             </div>
-            <p className="hidden text-[11px] text-muted-foreground 2xl:block">永续合约智能演示终端</p>
+            <p className="hidden text-[11px] text-muted-foreground 2xl:block">AI 策略与永续合约终端</p>
           </div>
         </div>
 
@@ -95,8 +104,60 @@ export function MarketHeader() {
         </div>
       </div>
 
-      {/* 右侧：虚拟资金概览与数据源状态开关 */}
+      {/* 右侧：AI Pro 入口、全局熔断、虚拟资金概览与数据源状态开关 */}
       <div className="flex min-w-0 flex-wrap items-center gap-2 font-tabular whitespace-nowrap">
+        {/* AI Pro 快捷入口胶囊（参照币安顶部 AI 入口） */}
+        <button
+          type="button"
+          onClick={() => setActivePage(activePage === 'aipro' ? 'terminal' : 'aipro')}
+          title="进入 AI Pro 策略工作室（对话生成 / 策略画布 / 回测 / 实盘审批）"
+          className={cn(
+            'flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ring-1 transition-colors cursor-pointer',
+            activePage === 'aipro'
+              ? 'bg-ai text-ai-foreground ring-ai'
+              : 'bg-ai/10 text-ai ring-ai/30 hover:bg-ai/20'
+          )}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>AI Pro</span>
+          <span className="rounded bg-background/30 px-1 py-0.5 text-[10px]">
+            {runningAiCount}/{MAX_CONCURRENT_STRATEGIES}
+          </span>
+        </button>
+
+        {/* 全局紧急熔断快捷按钮 */}
+        <button
+          type="button"
+          onClick={() =>
+            killSwitchActive
+              ? resetKillSwitch()
+              : triggerKillSwitch('顶部状态栏一键触发全局紧急熔断')
+          }
+          title={
+            killSwitchActive
+              ? '全局熔断已激活（点击解除保护）'
+              : '紧急熔断 Kill Switch：立即暂停所有 AI 策略并平仓撤单'
+          }
+          className={cn(
+            'flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ring-1 transition-colors cursor-pointer',
+            killSwitchActive
+              ? 'bg-sell text-sell-foreground ring-sell'
+              : 'bg-muted/80 text-muted-foreground ring-border hover:text-sell hover:ring-sell/40'
+          )}
+        >
+          {killSwitchActive ? (
+            <>
+              <AlertOctagon className="h-3.5 w-3.5" />
+              <span>已熔断</span>
+            </>
+          ) : (
+            <>
+              <ShieldCheck className="h-3.5 w-3.5 text-buy" />
+              <span className="hidden xl:inline">熔断保护</span>
+            </>
+          )}
+        </button>
+
         <div className="flex items-center gap-3 rounded-lg bg-muted/80 px-2.5 py-1.5 ring-1 ring-border">
           <div className="text-xs">
             <span className="text-muted-foreground">权益 </span>
