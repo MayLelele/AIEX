@@ -393,6 +393,10 @@ export function compilePromptIntoStrategy(
   const dailyLossMatch = text.match(/(?:日亏|单日最大亏损|每日亏损)\s*(\d{2,6})/);
   const rsiLowMatch = text.match(/RSI\s*[<≤]\s*(\d{2})/i);
   const confMatch = text.match(/置信度\s*[>≥]?\s*(\d{2})/);
+  const emaPairMatch = text.match(/EMA\s*(\d{1,2})\s*[/,，\s]\s*(\d{2,3})/i);
+  const nameMatch = text.match(/(?:命名为|改名为|策略名[：:])\s*([^\s，。,;；]{2,24})/);
+  const wantsMarketOrder = text.includes('市价');
+  const wantsLimitOrder = text.includes('限价') || text.includes('挂单');
 
   const nextNodes = current.nodes.map((node) => ({
     ...node,
@@ -445,6 +449,21 @@ export function compilePromptIntoStrategy(
         changes.push(`RSI 触发下限更新为 ${r}`);
         return { ...param, value: r };
       }
+      if (node.id === 'node-signal' && param.key === 'emaFast' && emaPairMatch) {
+        const f = Math.min(60, Math.max(5, Number(emaPairMatch[1])));
+        changes.push(`快线 EMA 更新为 ${f}`);
+        return { ...param, value: f };
+      }
+      if (node.id === 'node-signal' && param.key === 'emaSlow' && emaPairMatch) {
+        const slw = Math.min(200, Math.max(20, Number(emaPairMatch[2])));
+        changes.push(`慢线 EMA 更新为 ${slw}`);
+        return { ...param, value: slw };
+      }
+      if (node.id === 'node-exec' && param.key === 'orderType' && (wantsMarketOrder || wantsLimitOrder)) {
+        const ot = wantsMarketOrder ? 'MARKET' : 'LIMIT_POST_ONLY';
+        changes.push(`委托方式更新为 ${ot === 'MARKET' ? '市价即时成交' : '限价挂单 (Post-Only)'}`);
+        return { ...param, value: ot };
+      }
       if (node.id === 'node-exit' && param.key === 'partialTp') {
         if (text.includes('关闭保本') || text.includes('不要分批')) {
           changes.push('已关闭 1R 分批落袋与保本止损');
@@ -485,8 +504,12 @@ export function compilePromptIntoStrategy(
   const nextVersionNum = current.versionNum + 1;
   const nextVersion = `v1.${nextVersionNum}`;
 
+  const nextName = nameMatch ? nameMatch[1].trim() : current.name;
+  if (nameMatch) changes.push(`策略名称更新为「${nextName}」`);
+
   const updatedBase: AiStrategy = {
     ...current,
+    name: nextName,
     symbol: nextSymbol,
     marketType: nextMarket,
     interval: nextInterval,

@@ -4,6 +4,7 @@ import { Bot, GitBranch, List, User, XCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { SymbolCode } from '@/shared/binance/types';
 import { useMarketStore } from '@/shared/binance/marketStore';
+import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn, formatPrice, formatSignedUsd, formatUsd } from '@/shared/lib/cn';
 import { listItemVariants } from '@/shared/motion/presets';
 import { calcPositionMetrics, usePaperStore } from '@/shared/paper-engine/paperStore';
@@ -108,13 +109,33 @@ function BreakevenBadge({
 export function PositionsPanel() {
   const [tab, setTab] = useState<BottomTab>('positions');
   const [historyView, setHistoryView] = useState<HistoryViewMode>('flow');
+  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'AI' | 'MANUAL'>('ALL');
   const tickers = useMarketStore((s) => s.tickers);
+  const setActivePage = useLayoutStore((s) => s.setActivePage);
 
   const positions = usePaperStore((s) => s.positions);
   const openOrders = usePaperStore((s) => s.openOrders);
   const tradeHistory = usePaperStore((s) => s.tradeHistory);
   const closePosition = usePaperStore((s) => s.closePosition);
   const cancelOrder = usePaperStore((s) => s.cancelOrder);
+
+  const visiblePositions = positions.filter((p) => {
+    if (sourceFilter === 'AI') return p.source === 'AI_AGENT';
+    if (sourceFilter === 'MANUAL') return p.source === 'MANUAL';
+    return true;
+  });
+
+  const handleCloseAllVisible = () => {
+    visiblePositions.forEach((pos) => {
+      const ticker = tickers[pos.symbol];
+      const px = Number.isFinite(ticker?.lastPrice)
+        ? ticker.lastPrice
+        : Number.isFinite(ticker?.markPrice)
+          ? ticker.markPrice
+          : pos.entryPrice;
+      closePosition(pos.id, px, '交易台一键全平');
+    });
+  };
 
   return (
     <section className="flex h-full flex-col rounded-xl border border-border bg-card overflow-hidden">
@@ -158,7 +179,43 @@ export function PositionsPanel() {
             历史成交记录 ({tradeHistory.length})
           </button>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          {tab === 'positions' && positions.length > 0 && (
+            <div className="flex items-center gap-2 px-1 py-0.5">
+              <div className="inline-flex items-center rounded-md border border-border bg-muted/50 p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: 'ALL', label: '全部' },
+                    { id: 'AI', label: 'AI 策略' },
+                    { id: 'MANUAL', label: '手动' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSourceFilter(item.id)}
+                    className={cn(
+                      'rounded px-2 py-0.5 transition-colors cursor-pointer',
+                      sourceFilter === item.id
+                        ? 'bg-card text-foreground font-medium shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              {visiblePositions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleCloseAllVisible}
+                  className="rounded-md bg-sell/15 px-2 py-0.5 text-[11px] font-medium text-sell ring-1 ring-sell/30 hover:bg-sell/25 transition-colors cursor-pointer"
+                >
+                  一键全平 ({visiblePositions.length})
+                </button>
+              )}
+            </div>
+          )}
           {tab === 'history' && (
             <div className="inline-flex items-center rounded-md border border-border bg-muted/50 p-0.5 text-[11px]">
               <button
@@ -200,9 +257,11 @@ export function PositionsPanel() {
       >
         {tab === 'positions' && (
           <>
-            {positions.length === 0 ? (
+            {visiblePositions.length === 0 ? (
               <div className="py-8 text-center text-xs text-muted-foreground/80">
-                暂无持仓 · 可在右侧点击「一键执行 AI 策略」或手动下单体验实时盈亏跳动
+                {positions.length === 0
+                  ? '暂无持仓 · 可在右侧点击「AI Pro 策略直连」或手动下单体验实时盈亏跳动'
+                  : '当前筛选条件下暂无持仓'}
               </div>
             ) : (
               <table className="w-full min-w-[980px] text-left text-xs">
@@ -221,7 +280,7 @@ export function PositionsPanel() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   <AnimatePresence initial={false}>
-                    {positions.map((pos) => {
+                    {visiblePositions.map((pos) => {
                       const ticker = tickers[pos.symbol];
                       const currentPrice = Number.isFinite(ticker?.lastPrice)
                         ? ticker.lastPrice
@@ -257,12 +316,24 @@ export function PositionsPanel() {
                               </span>
                               <span className="font-semibold text-foreground">{pos.symbol}</span>
                               {pos.source === 'AI_AGENT' ? (
-                                <span
-                                  title={pos.aiReason}
-                                  className="inline-flex items-center gap-0.5 rounded bg-ai/20 px-1.5 py-0.5 text-[10px] text-ai"
-                                >
-                                  <Bot className="h-2.5 w-2.5" /> AI
-                                </span>
+                                pos.deploymentId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActivePage('aipro')}
+                                    title={pos.aiReason || '点击前往 AI Pro 策略管理中心'}
+                                    className="inline-flex items-center gap-0.5 rounded bg-ai/20 px-1.5 py-0.5 text-[10px] font-medium text-ai hover:bg-ai/30 cursor-pointer"
+                                  >
+                                    <Bot className="h-2.5 w-2.5" />
+                                    {pos.strategyName ? `AI Pro · ${pos.strategyName.slice(0, 10)}` : 'AI Pro'}
+                                  </button>
+                                ) : (
+                                  <span
+                                    title={pos.aiReason}
+                                    className="inline-flex items-center gap-0.5 rounded bg-ai/20 px-1.5 py-0.5 text-[10px] text-ai"
+                                  >
+                                    <Bot className="h-2.5 w-2.5" /> AI
+                                  </span>
+                                )
                               ) : (
                                 <span className="inline-flex items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
                                   <User className="h-2.5 w-2.5" /> 手动

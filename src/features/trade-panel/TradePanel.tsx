@@ -1,12 +1,18 @@
-import { useEffect, useState } from 'react';
-import { ChevronDown, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, SlidersHorizontal, Sparkles, TrendingDown, TrendingUp } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { executeDeploymentSignal } from '@/shared/ai-pro/aiProExecution';
 import { useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn, formatPrice, formatUsd } from '@/shared/lib/cn';
 import { springGentle, springSnappy } from '@/shared/motion/presets';
-import { type OrderType, usePaperStore } from '@/shared/paper-engine/paperStore';
+import {
+  MAKER_FEE_RATE,
+  type OrderType,
+  TAKER_FEE_RATE,
+  usePaperStore,
+} from '@/shared/paper-engine/paperStore';
 
 const LEVERAGE_PRESETS = [5, 10, 20, 50, 100];
 const SIZE_PCTS = [0.25, 0.5, 0.75, 1];
@@ -21,9 +27,17 @@ export function TradePanel() {
   const availableBalance = usePaperStore((s) => s.availableBalance);
   const placeOrder = usePaperStore((s) => s.placeOrder);
   const setActivePage = useLayoutStore((s) => s.setActivePage);
-  const runningSymbolDepCount = useAiProStore(
-    (s) => s.deployments.filter((d) => d.status === 'RUNNING' && d.symbol === activeSymbol).length
+  const deployments = useAiProStore((s) => s.deployments);
+  const runningDeps = useMemo(
+    () => deployments.filter((d) => d.status === 'RUNNING'),
+    [deployments]
   );
+  const [selectedDepId, setSelectedDepId] = useState<string>('');
+  const activeDep =
+    runningDeps.find((d) => d.id === selectedDepId) ??
+    runningDeps.find((d) => d.symbol === activeSymbol) ??
+    runningDeps[0] ??
+    null;
 
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
   const [leverage, setLeverage] = useState<number>(10);
@@ -56,7 +70,17 @@ export function TradePanel() {
 
   const refPrice = orderType === 'MARKET' ? ticker.lastPrice : parseFloat(limitPrice) || ticker.lastPrice;
   const parsedSize = parseFloat(sizeInput) || 0;
-  const estimatedMargin = refPrice > 0 && parsedSize > 0 ? (refPrice * parsedSize) / leverage : 0;
+  const estimatedNotional = refPrice > 0 && parsedSize > 0 ? refPrice * parsedSize : 0;
+  const estimatedMargin = estimatedNotional > 0 ? estimatedNotional / leverage : 0;
+  const estimatedFee = estimatedNotional * (orderType === 'MARKET' ? TAKER_FEE_RATE : MAKER_FEE_RATE);
+  const priceDecimals = activeSymbol === 'BTCUSDT' ? 1 : activeSymbol === 'ETHUSDT' ? 2 : 3;
+
+  const applyQuickTpSl = (kind: 'TP' | 'SL', pct: number) => {
+    if (!Number.isFinite(refPrice) || refPrice <= 0) return;
+    const target = Number((refPrice * (1 + pct / 100)).toFixed(priceDecimals));
+    if (kind === 'TP') setTakeProfit(String(target));
+    else setStopLoss(String(target));
+  };
 
   const handleQuickPct = (pct: number) => {
     if (refPrice <= 0) return;
@@ -97,23 +121,63 @@ export function TradePanel() {
 
   return (
     <section className="flex shrink-0 flex-col rounded-xl border border-border bg-card p-3.5">
-      {/* AI Pro 策略联动状态条 */}
-      <div className="mb-2.5 flex items-center justify-between gap-2 rounded-lg border border-ai/25 bg-ai/5 px-2.5 py-1.5 text-[11px]">
-        <span className="flex items-center gap-1.5 text-ai">
-          <Sparkles className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">
-            {runningSymbolDepCount > 0
-              ? `AI Pro 托管中：${runningSymbolDepCount} 个 ${activeSymbol} 策略正在盯盘`
-              : `AI Pro 策略未托管 ${activeSymbol}`}
+      {/* AI Pro 策略快捷执行栏（无需离开交易页即可一键执行画布策略） */}
+      <div className="mb-2.5 rounded-lg border border-ai/25 bg-ai/5 p-2 text-[11px]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 font-medium text-ai">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            <span>AI Pro 策略直连 ({runningDeps.length} 运行中)</span>
           </span>
-        </span>
-        <button
-          type="button"
-          onClick={() => setActivePage('aipro')}
-          className="shrink-0 font-medium text-ai hover:underline cursor-pointer"
-        >
-          管理策略 →
-        </button>
+          <button
+            type="button"
+            onClick={() => setActivePage('aipro')}
+            className="shrink-0 font-medium text-ai hover:underline cursor-pointer"
+          >
+            策略工作室 →
+          </button>
+        </div>
+
+        {activeDep && (
+          <div className="mt-1.5 flex items-center gap-1.5">
+            <select
+              value={activeDep.id}
+              onChange={(e) => setSelectedDepId(e.target.value)}
+              className="min-w-0 flex-1 truncate rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground"
+            >
+              {runningDeps.map((d) => (
+                <option key={d.id} value={d.id}>
+                  [{d.mode === 'LIVE' ? '实盘' : '模拟'}] {d.symbol} · {d.strategyName}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                const res = executeDeploymentSignal(activeDep.id, 'LONG');
+                if (!res.ok && res.error) setErrorMsg(res.error);
+                else setErrorMsg('');
+              }}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-buy/15 px-2 py-1 text-[10px] font-semibold text-buy ring-1 ring-buy/30 hover:bg-buy/25 cursor-pointer"
+              title="按策略预算与止盈止损立即开多"
+            >
+              <TrendingUp className="h-3 w-3" />
+              开多
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const res = executeDeploymentSignal(activeDep.id, 'SHORT');
+                if (!res.ok && res.error) setErrorMsg(res.error);
+                else setErrorMsg('');
+              }}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sell/15 px-2 py-1 text-[10px] font-semibold text-sell ring-1 ring-sell/30 hover:bg-sell/25 cursor-pointer"
+              title="按策略预算与止盈止损立即开空"
+            >
+              <TrendingDown className="h-3 w-3" />
+              开空
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 头部：可折叠标题 + 市价/限价胶囊切换 */}
@@ -306,15 +370,47 @@ export function TradePanel() {
                   className="rounded-lg bg-muted/90 px-2.5 py-1.5 text-xs text-sell placeholder:text-muted-foreground/60 ring-1 ring-border focus:outline-none"
                 />
               </div>
+              <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px] font-tabular">
+                <div className="flex gap-1">
+                  {[2, 5, 10].map((p) => (
+                    <button
+                      key={`tp-${p}`}
+                      type="button"
+                      onClick={() => applyQuickTpSl('TP', p)}
+                      className="rounded bg-buy/10 px-1.5 py-0.5 text-buy hover:bg-buy/20 cursor-pointer"
+                    >
+                      +{p}%
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-1">
+                  {[-1, -2, -3].map((p) => (
+                    <button
+                      key={`sl-${p}`}
+                      type="button"
+                      onClick={() => applyQuickTpSl('SL', p)}
+                      className="rounded bg-sell/10 px-1.5 py-0.5 text-sell hover:bg-sell/20 cursor-pointer"
+                    >
+                      {p}%
+                    </button>
+                  ))}
+                </div>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
       </div>
 
-      {/* 保证金预估 */}
-      <div className="mb-3 flex items-center justify-between rounded-lg bg-muted/60 px-2.5 py-1.5 text-[11px] text-muted-foreground font-tabular">
-        <span>预估占用保证金</span>
-        <span className="font-medium text-foreground">{formatUsd(estimatedMargin)} USDT</span>
+      {/* 保证金与手续费预估 */}
+      <div className="mb-3 space-y-1 rounded-lg bg-muted/60 px-2.5 py-1.5 text-[11px] text-muted-foreground font-tabular">
+        <div className="flex items-center justify-between">
+          <span>预估占用保证金</span>
+          <span className="font-medium text-foreground">{formatUsd(estimatedMargin)} USDT</span>
+        </div>
+        <div className="flex items-center justify-between text-[10px]">
+          <span>预估开仓手续费 ({orderType === 'MARKET' ? 'Taker 0.05%' : 'Maker 0.02%'})</span>
+          <span>{estimatedFee.toFixed(2)} USDT</span>
+        </div>
       </div>
 
       {errorMsg && <p className="mb-2 text-xs text-sell">{errorMsg}</p>}

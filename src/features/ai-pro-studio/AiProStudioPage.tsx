@@ -3,7 +3,7 @@ import { Layers, Plus, Rocket, Sparkles, Store, Workflow } from 'lucide-react';
 import { MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { cn } from '@/shared/lib/cn';
 import { MyStrategiesView } from './MyStrategiesView';
-import { StrategyCanvas } from './StrategyCanvas';
+import { type CanvasTab, StrategyCanvas } from './StrategyCanvas';
 import { StrategyChatPanel } from './StrategyChatPanel';
 import { StrategyHubView } from './StrategyHubView';
 
@@ -17,13 +17,14 @@ export function AiProStudioPage() {
   const createBlankStrategy = useAiProStore((s) => s.createBlankStrategy);
 
   const [view, setView] = useState<StudioView>('studio');
+  const [canvasTab, setCanvasTab] = useState<CanvasTab>('canvas');
   const [annotateNodeId, setAnnotateNodeId] = useState<string | null>(null);
 
   const activeDeployments = deployments.filter((d) => d.status !== 'DEACTIVATED').length;
 
   return (
     <main className="flex h-full min-h-0 flex-col gap-3 overflow-hidden p-3">
-      {/* 顶部工具栏（参考币安 AI Pro 导航结构） */}
+      {/* 顶部工具栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2">
@@ -81,7 +82,7 @@ export function AiProStudioPage() {
               )}
             >
               <Rocket className="h-3.5 w-3.5 text-warning" />
-              我的策略 ({activeDeployments}/{MAX_CONCURRENT_STRATEGIES})
+              策略管理中心 ({activeDeployments}/{MAX_CONCURRENT_STRATEGIES})
             </button>
           </div>
         </div>
@@ -112,6 +113,7 @@ export function AiProStudioPage() {
               onClick={() => {
                 createBlankStrategy();
                 setAnnotateNodeId(null);
+                setCanvasTab('canvas');
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-secondary px-2.5 py-1 text-xs font-medium text-foreground ring-1 ring-border hover:bg-accent cursor-pointer"
             >
@@ -129,16 +131,34 @@ export function AiProStudioPage() {
             <StrategyChatPanel
               annotateNodeId={annotateNodeId}
               onClearAnnotate={() => setAnnotateNodeId(null)}
+              onJumpToBacktest={() => setCanvasTab('backtest')}
             />
             <StrategyCanvas
+              activeTab={canvasTab}
+              onTabChange={setCanvasTab}
               onAnnotateNode={(nodeId) => setAnnotateNodeId(nodeId)}
               onDeployedToMyStrategies={() => setView('running')}
             />
           </div>
         )}
 
-        {view === 'hub' && <StrategyHubView onOpenStudio={() => setView('studio')} />}
-        {view === 'running' && <MyStrategiesView />}
+        {view === 'hub' && (
+          <StrategyHubView
+            onOpenStudio={() => {
+              setCanvasTab('canvas');
+              setView('studio');
+            }}
+          />
+        )}
+        {view === 'running' && (
+          <MyStrategiesView
+            onEditStrategy={(strategyId) => {
+              setActiveStrategy(strategyId);
+              setCanvasTab('canvas');
+              setView('studio');
+            }}
+          />
+        )}
       </div>
     </main>
   );

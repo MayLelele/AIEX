@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  ArrowUpRight,
   Bot,
   CheckCircle2,
   Code2,
@@ -12,16 +14,21 @@ import {
   Rocket,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Workflow,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useAiProStore } from '@/shared/ai-pro/aiProStore';
 import type { CanvasNodeKind, DeployMode, StrategyNode } from '@/shared/ai-pro/types';
-import { cn } from '@/shared/lib/cn';
+import { useMarketStore } from '@/shared/binance/marketStore';
+import { useLayoutStore } from '@/shared/layout/layoutStore';
+import { cn, formatPrice } from '@/shared/lib/cn';
 import { DeployApprovalModal } from './DeployApprovalModal';
 import { StrategyBacktestDrawer } from './StrategyBacktestDrawer';
 
-type CanvasTab = 'canvas' | 'code' | 'backtest';
+export type CanvasTab = 'canvas' | 'code' | 'backtest';
 
 function NodeIcon({ kind }: { kind: CanvasNodeKind }) {
   if (kind === 'DATA_SOURCE') return <Database className="h-4 w-4" />;
@@ -32,30 +39,78 @@ function NodeIcon({ kind }: { kind: CanvasNodeKind }) {
 }
 
 interface StrategyCanvasProps {
+  activeTab: CanvasTab;
+  onTabChange: (tab: CanvasTab) => void;
   onAnnotateNode: (nodeId: string) => void;
   onDeployedToMyStrategies: () => void;
 }
 
 export function StrategyCanvas({
+  activeTab,
+  onTabChange,
   onAnnotateNode,
   onDeployedToMyStrategies,
 }: StrategyCanvasProps) {
   const strategies = useAiProStore((s) => s.strategies);
   const activeStrategyId = useAiProStore((s) => s.activeStrategyId);
   const selectedNodeId = useAiProStore((s) => s.selectedNodeId);
+  const guardrails = useAiProStore((s) => s.guardrails);
   const setSelectedNode = useAiProStore((s) => s.setSelectedNode);
   const updateNodeParam = useAiProStore((s) => s.updateNodeParam);
   const toggleNodeEnabled = useAiProStore((s) => s.toggleNodeEnabled);
   const runAutomatedCodeCheck = useAiProStore((s) => s.runAutomatedCodeCheck);
 
-  const [tab, setTab] = useState<CanvasTab>('canvas');
+  const tickers = useMarketStore((s) => s.tickers);
+  const setActiveSymbol = useMarketStore((s) => s.setActiveSymbol);
+  const setActivePage = useLayoutStore((s) => s.setActivePage);
+
   const [deployMode, setDeployMode] = useState<DeployMode | null>(null);
+  const [zoom, setZoom] = useState<number>(100);
+  const [dryRunStep, setDryRunStep] = useState<number>(-1);
 
   const strategy = strategies.find((s) => s.id === activeStrategyId);
+
+  useEffect(() => {
+    if (dryRunStep < 0 || !strategy) return;
+    if (dryRunStep >= strategy.nodes.length) {
+      const done = window.setTimeout(() => setDryRunStep(-1), 600);
+      return () => window.clearTimeout(done);
+    }
+    const timer = window.setTimeout(() => setDryRunStep((s) => s + 1), 380);
+    return () => window.clearTimeout(timer);
+  }, [dryRunStep, strategy]);
+
   if (!strategy) return null;
 
   const selectedNode: StrategyNode =
     strategy.nodes.find((n) => n.id === selectedNodeId) ?? strategy.nodes[0];
+  const liveTicker = tickers[strategy.symbol];
+
+  const currentSymbol = strategy.symbol;
+
+  function getNodeRiskWarning(node: StrategyNode): string | null {
+    if (node.id === 'node-data') {
+      const sym = String(node.params.find((p) => p.key === 'symbol')?.value ?? currentSymbol);
+      if (!guardrails.symbolWhitelist.includes(sym as typeof currentSymbol)) {
+        return `标的 ${sym} 不在全局风控白名单中`;
+      }
+    }
+    if (node.id === 'node-exec' && node.enabled) {
+      const lev = Number(node.params.find((p) => p.key === 'leverage')?.value ?? 1);
+      const budget = Number(node.params.find((p) => p.key === 'budgetUsd')?.value ?? 0);
+      if (lev > guardrails.maxLeverage) {
+        return `杠杆 ${lev}x 超出全局上限 ${guardrails.maxLeverage}x`;
+      }
+      if (budget > guardrails.maxSingleOrderUsd) {
+        return `单笔预算 ${budget}U 超出上限 ${guardrails.maxSingleOrderUsd}U`;
+      }
+    }
+    if (node.id === 'node-exit' && node.enabled) {
+      const sl = Number(node.params.find((p) => p.key === 'stopLossPct')?.value ?? 0);
+      if (sl <= 0) return '硬止损必须大于 0%';
+    }
+    return null;
+  }
 
   async function handleOpenDeploy(mode: DeployMode) {
     if (!strategy) return;
@@ -65,6 +120,8 @@ export function StrategyCanvas({
     }
     setDeployMode(mode);
   }
+
+  const selectedWarning = getNodeRiskWarning(selectedNode);
 
   return (
     <section className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-card">
@@ -81,10 +138,10 @@ export function StrategyCanvas({
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
+              onClick={() => onTabChange(id)}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                tab === id
+                activeTab === id
                   ? 'bg-card text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground'
               )}
@@ -95,8 +152,42 @@ export function StrategyCanvas({
           ))}
         </div>
 
-        {/* 状态徽章 */}
-        <div className="flex items-center gap-2 text-[11px]">
+        {/* 状态徽章与画布快捷操作 */}
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          {activeTab === 'canvas' && (
+            <div className="flex items-center gap-1.5 px-1 py-0.5">
+              <button
+                type="button"
+                onClick={() => setDryRunStep(0)}
+                disabled={dryRunStep >= 0}
+                className="inline-flex items-center gap-1 rounded-md bg-ai/15 px-2 py-0.5 font-medium text-ai ring-1 ring-ai/30 hover:bg-ai/25 disabled:opacity-60 cursor-pointer"
+                title="逐节点高亮模拟策略执行链路"
+              >
+                <Sparkles className="h-3 w-3" />
+                {dryRunStep >= 0 ? '演练中...' : '全链路演练'}
+              </button>
+              <div className="hidden items-center gap-0.5 rounded-md border border-border bg-muted px-1 py-0.5 sm:inline-flex font-tabular">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(85, z - 10))}
+                  className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                  title="缩小画布"
+                >
+                  <ZoomOut className="h-3 w-3" />
+                </button>
+                <span className="px-1 text-[10px] text-muted-foreground">{zoom}%</span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(115, z + 10))}
+                  className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                  title="放大画布"
+                >
+                  <ZoomIn className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {strategy.needsReapproval && (
             <span className="rounded bg-warning/15 px-2 py-0.5 font-medium text-warning ring-1 ring-warning/30">
               逻辑已变更 · 需重新审批
@@ -129,22 +220,41 @@ export function StrategyCanvas({
 
       {/* 中间主体区 */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {tab === 'canvas' && (
-          <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px]">
+        {activeTab === 'canvas' && (
+          <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px]">
             {/* 左侧：可视化节点画布 */}
             <div className="flex flex-col overflow-y-auto bg-background/50 p-4">
-              <div className="mb-3 flex items-center justify-between text-[11px] text-muted-foreground">
-                <span>点击任意模块节点可编辑参数、开关组件或发送 AI 批注指令</span>
-                <span className="font-tabular">
-                  {strategy.symbol} · {strategy.interval} ·{' '}
-                  {strategy.marketType === 'SPOT' ? '现货' : 'USDS-M 永续合约'}
-                </span>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <span>点击模块实时调参 · 节点自动校验全局风控护栏</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSymbol(strategy.symbol);
+                    setActivePage('terminal');
+                  }}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 font-tabular text-foreground hover:text-ai cursor-pointer"
+                >
+                  <span>
+                    {strategy.symbol} 现价{' '}
+                    <strong className={cn(liveTicker?.priceChangePercent >= 0 ? 'text-buy' : 'text-sell')}>
+                      {formatPrice(liveTicker?.lastPrice, strategy.symbol)}
+                    </strong>
+                  </span>
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
               </div>
 
               {/* 节点流程图 */}
-              <div className="mx-auto flex w-full max-w-xl flex-col items-center">
+              <div
+                className="mx-auto flex w-full max-w-xl flex-col items-center origin-top transition-transform duration-150"
+                style={{ transform: `scale(${zoom / 100})` }}
+              >
                 {strategy.nodes.map((node, index) => {
                   const isSelected = node.id === selectedNode.id;
+                  const isDryActive = dryRunStep === index;
+                  const isDryPassed = dryRunStep > index;
+                  const warn = getNodeRiskWarning(node);
+
                   return (
                     <div key={node.id} className="flex w-full flex-col items-center">
                       {index > 0 && (
@@ -154,14 +264,26 @@ export function StrategyCanvas({
                             y1="0"
                             x2="12"
                             y2="24"
-                            stroke={node.enabled ? 'var(--ai)' : 'var(--border)'}
-                            strokeWidth="2"
+                            stroke={
+                              isDryPassed || isDryActive
+                                ? 'var(--buy)'
+                                : node.enabled
+                                  ? 'var(--ai)'
+                                  : 'var(--border)'
+                            }
+                            strokeWidth={isDryActive ? '2.5' : '2'}
                             strokeDasharray="4 4"
                             className={node.enabled ? 'flow-edge-live' : undefined}
                           />
                           <polygon
                             points="8,20 16,20 12,27"
-                            fill={node.enabled ? 'var(--ai)' : 'var(--border)'}
+                            fill={
+                              isDryPassed || isDryActive
+                                ? 'var(--buy)'
+                                : node.enabled
+                                  ? 'var(--ai)'
+                                  : 'var(--border)'
+                            }
                           />
                         </svg>
                       )}
@@ -175,9 +297,13 @@ export function StrategyCanvas({
                         }}
                         className={cn(
                           'group w-full rounded-xl border p-3.5 text-left transition-all cursor-pointer',
-                          isSelected
-                            ? 'border-ai bg-card ring-1 ring-ai/40 shadow-lg'
-                            : 'border-border bg-card/80 hover:border-ring',
+                          isDryActive
+                            ? 'border-buy bg-buy/5 ring-2 ring-buy/40 shadow-lg'
+                            : warn
+                              ? 'border-sell/70 bg-card ring-1 ring-sell/30'
+                              : isSelected
+                                ? 'border-ai bg-card ring-1 ring-ai/40 shadow-lg'
+                                : 'border-border bg-card/80 hover:border-ring',
                           !node.enabled && 'opacity-55'
                         )}
                       >
@@ -186,25 +312,37 @@ export function StrategyCanvas({
                             <div
                               className={cn(
                                 'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1',
-                                node.kind === 'EXIT_GUARD'
-                                  ? 'bg-buy/10 text-buy ring-buy/30'
-                                  : node.kind === 'AI_RISK_FILTER'
-                                    ? 'bg-ai/15 text-ai ring-ai/30'
-                                    : node.kind === 'EXECUTION'
-                                      ? 'bg-warning/15 text-warning ring-warning/30'
-                                      : 'bg-secondary text-foreground ring-border'
+                                isDryActive || isDryPassed
+                                  ? 'bg-buy/15 text-buy ring-buy/40'
+                                  : node.kind === 'EXIT_GUARD'
+                                    ? 'bg-buy/10 text-buy ring-buy/30'
+                                    : node.kind === 'AI_RISK_FILTER'
+                                      ? 'bg-ai/15 text-ai ring-ai/30'
+                                      : node.kind === 'EXECUTION'
+                                        ? 'bg-warning/15 text-warning ring-warning/30'
+                                        : 'bg-secondary text-foreground ring-border'
                               )}
                             >
                               <NodeIcon kind={node.kind} />
                             </div>
                             <div>
-                              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
                                 <span>
                                   {index + 1}. {node.title}
                                 </span>
                                 {!node.enabled && (
                                   <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                                     已停用
+                                  </span>
+                                )}
+                                {isDryActive && (
+                                  <span className="rounded bg-buy/15 px-1.5 py-0.5 text-[10px] text-buy">
+                                    执行校验中...
+                                  </span>
+                                )}
+                                {isDryPassed && (
+                                  <span className="rounded bg-buy/15 px-1.5 py-0.5 text-[10px] text-buy">
+                                    ✓ 通过
                                   </span>
                                 )}
                               </div>
@@ -221,13 +359,39 @@ export function StrategyCanvas({
                               setSelectedNode(node.id);
                               onAnnotateNode(node.id);
                             }}
-                            className="inline-flex items-center gap-1 rounded-md border border-border bg-muted px-2 py-1 text-[10px] text-muted-foreground opacity-80 hover:border-ai/40 hover:text-ai group-hover:opacity-100 cursor-pointer"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-muted px-2 py-1 text-[10px] text-muted-foreground opacity-80 hover:border-ai/40 hover:text-ai group-hover:opacity-100 cursor-pointer"
                             title="用自然语言批注并让 AI 修改此模块"
                           >
                             <MessageSquarePlus className="h-3 w-3" />
                             AI 批注
                           </button>
                         </div>
+
+                        {/* 关键参数胶囊预览 */}
+                        <div className="mt-2.5 flex flex-wrap gap-1.5 p-1 font-tabular">
+                          {node.params.slice(0, 4).map((p) => (
+                            <span
+                              key={p.key}
+                              className="rounded bg-muted/80 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                            >
+                              {p.label}:{' '}
+                              <strong className="font-medium text-foreground">
+                                {typeof p.value === 'boolean'
+                                  ? p.value
+                                    ? '开启'
+                                    : '关闭'
+                                  : `${p.value}${p.unit ?? ''}`}
+                              </strong>
+                            </span>
+                          ))}
+                        </div>
+
+                        {warn && (
+                          <div className="mt-2 flex items-center gap-1.5 rounded-md bg-sell/10 px-2 py-1 text-[10px] text-sell">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            <span>风控冲突：{warn}</span>
+                          </div>
+                        )}
 
                         {node.annotation && (
                           <div className="mt-2 rounded-md bg-ai/10 px-2 py-1 text-[10px] text-ai">
@@ -289,6 +453,13 @@ export function StrategyCanvas({
               </div>
 
               <div className="flex-1 space-y-3 overflow-y-auto p-3.5 text-xs">
+                {selectedWarning && (
+                  <div className="flex items-start gap-1.5 rounded-lg border border-sell/40 bg-sell/10 p-2.5 text-[11px] text-sell">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{selectedWarning}，请调低参数或在「账户风控」放宽上限。</span>
+                  </div>
+                )}
+
                 {selectedNode.params.map((param) => (
                   <div key={param.key} className="space-y-1">
                     <div className="flex items-center justify-between">
@@ -368,7 +539,7 @@ export function StrategyCanvas({
           </div>
         )}
 
-        {tab === 'code' && (
+        {activeTab === 'code' && (
           <div className="flex h-full flex-col overflow-hidden p-4">
             <div className="mb-2 flex items-center justify-between text-xs">
               <span className="font-medium text-foreground">
@@ -384,10 +555,10 @@ export function StrategyCanvas({
           </div>
         )}
 
-        {tab === 'backtest' && <StrategyBacktestDrawer strategy={strategy} />}
+        {activeTab === 'backtest' && <StrategyBacktestDrawer strategy={strategy} />}
       </div>
 
-      {/* 底部核心操作流水线（代码检查 -> 回测 -> 模拟部署 -> 实盘审批部署） */}
+      {/* 底部核心操作流水线 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -406,7 +577,7 @@ export function StrategyCanvas({
 
           <button
             type="button"
-            onClick={() => setTab('backtest')}
+            onClick={() => onTabChange('backtest')}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
           >
             <FlaskConical className="h-3.5 w-3.5 text-ai" />

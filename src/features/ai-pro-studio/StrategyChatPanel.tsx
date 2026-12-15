@@ -1,30 +1,73 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Send, Sparkles, Tag, User, X } from 'lucide-react';
+import {
+  Bot,
+  Cpu,
+  FlaskConical,
+  Send,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Tag,
+  User,
+  Wand2,
+  X,
+} from 'lucide-react';
 import { useAiProStore } from '@/shared/ai-pro/aiProStore';
+import type { StrategyInterval } from '@/shared/ai-pro/types';
+import type { SymbolCode } from '@/shared/binance/types';
 import { cn } from '@/shared/lib/cn';
+import { useDeepSeekStore } from '@/shared/llm/deepseekStore';
 
 const QUICK_PROMPTS = [
   '调整为保守稳健风控，5x 杠杆，硬止损 1.2%，止盈 3.5%',
-  '切换到 ETHUSDT 15m 周期，单笔预算 1500 USDT，开启 1R 分批保本',
+  '切换到 ETHUSDT 15m 周期，EMA12/26，单笔预算 1500 USDT，开启 1R 分批保本',
   '把单日最大亏损熔断收紧到 400 USDT，AI 最低置信度提高到 80%',
   '改为 SOLUSDT 4h 现货策略，无杠杆，单笔预算 800 USDT，止盈 8%',
 ];
 
+const STYLE_PRESETS = [
+  {
+    id: 'trend',
+    label: '趋势突破',
+    suffix: 'EMA12/26 顺势突破，10x 杠杆，单笔预算 2000 USDT，止损 1.8%，止盈 5.0%，开启 1R 分批保本',
+  },
+  {
+    id: 'reversion',
+    label: '均值回归',
+    suffix: 'RSI<30 超卖回归，5x 杠杆，单笔预算 1500 USDT，止损 1.2%，止盈 3.0%，限价挂单',
+  },
+  {
+    id: 'conservative',
+    label: '稳健现货',
+    suffix: '现货无杠杆，单笔预算 1000 USDT，止损 2.0%，止盈 6.5%，单日最大亏损 300 USDT',
+  },
+] as const;
+
 interface StrategyChatPanelProps {
   annotateNodeId: string | null;
   onClearAnnotate: () => void;
+  onJumpToBacktest?: () => void;
 }
 
 export function StrategyChatPanel({
   annotateNodeId,
   onClearAnnotate,
+  onJumpToBacktest,
 }: StrategyChatPanelProps) {
   const activeStrategyId = useAiProStore((s) => s.activeStrategyId);
   const strategies = useAiProStore((s) => s.strategies);
   const chatMessages = useAiProStore((s) => s.chatMessages);
   const sendPromptToStrategy = useAiProStore((s) => s.sendPromptToStrategy);
+  const runAutomatedCodeCheck = useAiProStore((s) => s.runAutomatedCodeCheck);
+  const deepSeekReady = useDeepSeekStore(
+    (s) => s.enabled && s.apiKey.trim().length > 0
+  );
 
   const [input, setInput] = useState('');
+  const [showBuilder, setShowBuilder] = useState(false);
+  const [builderSymbol, setBuilderSymbol] = useState<SymbolCode>('BTCUSDT');
+  const [builderInterval, setBuilderInterval] = useState<StrategyInterval>('1h');
+  const [builderStyle, setBuilderStyle] = useState<(typeof STYLE_PRESETS)[number]['id']>('trend');
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const activeStrategy = strategies.find((s) => s.id === activeStrategyId);
@@ -43,6 +86,13 @@ export function StrategyChatPanel({
     if (annotateNodeId) onClearAnnotate();
   }
 
+  function handleGuidedBuild() {
+    const preset = STYLE_PRESETS.find((s) => s.id === builderStyle) ?? STYLE_PRESETS[0];
+    const prompt = `构建 ${builderSymbol} ${builderInterval} ${preset.label}策略：${preset.suffix}`;
+    handleSend(prompt);
+    setShowBuilder(false);
+  }
+
   return (
     <section className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-card">
       {/* 顶部标题 */}
@@ -52,18 +102,116 @@ export function StrategyChatPanel({
             <Sparkles className="h-3.5 w-3.5" />
           </div>
           <div>
-            <h2 className="text-xs font-semibold text-foreground">AI 策略对话与编排</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-xs font-semibold text-foreground">AI 策略对话与编排</h2>
+              <span
+                className={cn(
+                  'inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[9px] font-medium',
+                  deepSeekReady
+                    ? 'bg-buy/15 text-buy'
+                    : 'bg-secondary text-muted-foreground'
+                )}
+              >
+                <Cpu className="h-2.5 w-2.5" />
+                {deepSeekReady ? 'DeepSeek 增强' : '实时编译器'}
+              </span>
+            </div>
             <p className="text-[11px] text-muted-foreground">
               自然语言生成工作流 · 自动同步画布与代码
             </p>
           </div>
         </div>
-        {activeStrategy && (
-          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground font-tabular">
-            {activeStrategy.version}
-          </span>
-        )}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowBuilder((v) => !v)}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium ring-1 transition-colors cursor-pointer',
+              showBuilder
+                ? 'bg-ai/15 text-ai ring-ai/40'
+                : 'bg-muted text-muted-foreground ring-border hover:text-foreground'
+            )}
+            title="使用引导式选项快速拼装策略指令"
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            向导
+          </button>
+          {activeStrategy && (
+            <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-foreground font-tabular">
+              {activeStrategy.version}
+            </span>
+          )}
+        </div>
       </div>
+
+      {/* 引导式策略创建向导（可折叠） */}
+      {showBuilder && (
+        <div className="space-y-2 border-b border-border bg-muted/40 px-3.5 py-2.5 text-[11px]">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-foreground">引导式策略生成器</span>
+            <span className="text-[10px] text-muted-foreground">选好要素一键编译画布</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(['BTCUSDT', 'ETHUSDT', 'SOLUSDT'] as const).map((sym) => (
+              <button
+                key={sym}
+                type="button"
+                onClick={() => setBuilderSymbol(sym)}
+                className={cn(
+                  'rounded py-1 font-medium ring-1 cursor-pointer',
+                  builderSymbol === sym
+                    ? 'bg-ai/15 text-ai ring-ai/40'
+                    : 'bg-card text-muted-foreground ring-border'
+                )}
+              >
+                {sym.replace('USDT', '')}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(['15m', '1h', '4h'] as const).map((iv) => (
+              <button
+                key={iv}
+                type="button"
+                onClick={() => setBuilderInterval(iv)}
+                className={cn(
+                  'rounded py-1 font-medium ring-1 cursor-pointer',
+                  builderInterval === iv
+                    ? 'bg-secondary text-foreground ring-ring'
+                    : 'bg-card text-muted-foreground ring-border'
+                )}
+              >
+                {iv} K 线
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {STYLE_PRESETS.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setBuilderStyle(st.id)}
+                className={cn(
+                  'rounded py-1 font-medium ring-1 cursor-pointer',
+                  builderStyle === st.id
+                    ? 'bg-buy/15 text-buy ring-buy/30'
+                    : 'bg-card text-muted-foreground ring-border'
+                )}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={handleGuidedBuild}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-ai py-1.5 text-xs font-semibold text-ai-foreground hover:opacity-90 cursor-pointer"
+          >
+            <Wand2 className="h-3.5 w-3.5" />
+            一键生成并同步画布
+          </button>
+        </div>
+      )}
 
       {/* 对话消息流 */}
       <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-3.5">
@@ -102,15 +250,39 @@ export function StrategyChatPanel({
               )}
               <div className="whitespace-pre-line">{msg.content}</div>
               {msg.changes && msg.changes.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1 border-t border-border pt-2">
-                  {msg.changes.map((c, idx) => (
-                    <span
-                      key={idx}
-                      className="rounded bg-buy/10 px-1.5 py-0.5 text-[10px] text-buy ring-1 ring-buy/25"
-                    >
-                      ✓ {c}
-                    </span>
-                  ))}
+                <div className="mt-2 space-y-2 border-t border-border pt-2">
+                  <div className="flex flex-wrap gap-1">
+                    {msg.changes.map((c, idx) => (
+                      <span
+                        key={idx}
+                        className="rounded bg-buy/10 px-1.5 py-0.5 text-[10px] text-buy ring-1 ring-buy/25"
+                      >
+                        ✓ {c}
+                      </span>
+                    ))}
+                  </div>
+                  {activeStrategy && (
+                    <div className="flex flex-wrap gap-1.5 p-1">
+                      <button
+                        type="button"
+                        onClick={() => void runAutomatedCodeCheck(activeStrategy.id)}
+                        className="inline-flex items-center gap-1 rounded bg-card px-2 py-0.5 text-[10px] font-medium text-foreground ring-1 ring-border hover:bg-secondary cursor-pointer"
+                      >
+                        <ShieldCheck className="h-3 w-3 text-buy" />
+                        运行代码检查
+                      </button>
+                      {onJumpToBacktest && (
+                        <button
+                          type="button"
+                          onClick={onJumpToBacktest}
+                          className="inline-flex items-center gap-1 rounded bg-card px-2 py-0.5 text-[10px] font-medium text-foreground ring-1 ring-border hover:bg-secondary cursor-pointer"
+                        >
+                          <FlaskConical className="h-3 w-3 text-ai" />
+                          立即历史回测
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -167,7 +339,7 @@ export function StrategyChatPanel({
               }
             }}
             rows={2}
-            placeholder="用自然语言描述或修改策略，如：把 BTC 改成 15m，杠杆 5x，止损 1.5%，止盈 4%..."
+            placeholder="输入自然语言修改策略，如：BTC 15m EMA12/26，5x 杠杆，止损 1.5%，命名为趋势1号..."
             className="flex-1 resize-none rounded-lg border border-input bg-muted px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           />
           <button
