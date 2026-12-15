@@ -10,6 +10,7 @@ import {
   HUB_TEMPLATES,
   syncNodeSubtitles,
 } from './strategyCompiler';
+import { currentDayPnl, paperRuleFor, utcDay } from './paperSignal';
 import type {
   AiAuditLog,
   AiPermissions,
@@ -83,7 +84,7 @@ const INITIAL_DEPLOYMENTS: StrategyDeployment[] = [
     symbol: 'BTCUSDT',
     marketType: 'USDS_M_FUTURES',
     mode: 'PAPER',
-    status: 'RUNNING',
+    status: 'PAUSED',
     subAccountId: 'sub-ai-01',
     budgetUsd: 2000,
     maxLeverage: 10,
@@ -169,7 +170,10 @@ interface AiProState {
     maxLeverage: number;
     stopLossPct: number;
     maxDailyLossUsd: number;
+    approvedVersion: string;
+    durationHours: number;
   }) => { ok: boolean; error?: string };
+  claimPaperBar: (deploymentId: string, closeAt: number) => boolean;
   pauseDeployment: (deploymentId: string) => void;
   resumeDeployment: (deploymentId: string) => void;
   deactivateDeployment: (deploymentId: string) => void;
@@ -203,7 +207,7 @@ export const useAiProStore = create<AiProState>()(
           strategyId: initialStrategies[0].id,
           role: 'assistant',
           content:
-            '欢迎来到 AIEX v2 · AI Pro 策略工作室。\n你可以用自然语言描述交易思路，或直接点击右侧策略画布节点进行参数微调与批注。任何逻辑变更都会自动生成新版本，经「代码检查 → 回测验证 → 人工审批」后方可进入独立子账户实盘运行。',
+            '欢迎来到 AIEX v2 · AI Pro 策略工作室。\n你可以用自然语言描述交易思路，或直接点击右侧策略画布节点进行参数微调与批注。任何逻辑变更都会自动生成新版本，可检查、回测，并单独授权模拟运行；本预览未连接真实下单。',
           timestamp: Date.now() - 600_000,
         },
       ],
@@ -303,7 +307,7 @@ export const useAiProStore = create<AiProState>()(
         };
 
         set((prev) => ({
-          strategies: prev.strategies.map((s) => (s.id === current.id ? updated : s)),
+          strategies: prev.strategies.map((s) => (s.id === current.id ? (updated.version === s.version ? updated : { ...updated, backtestMetrics: undefined }) : s)),
           chatMessages: [...prev.chatMessages, userMsg, aiMsg],
           auditLogs: prependLog(prev.auditLogs, {
             id: `log-${now}`,
@@ -353,6 +357,7 @@ export const useAiProStore = create<AiProState>()(
               needsReapproval: true,
               codeCheckStatus: 'IDLE',
               codeCheckLogs: [],
+              backtestMetrics: undefined,
               nodes: nextNodes,
               updatedAt: now,
               pythonCode: '',
@@ -486,6 +491,18 @@ export const useAiProStore = create<AiProState>()(
         }
         const strategy = state.strategies.find((s) => s.id === input.strategyId);
         if (!strategy) return { ok: false, error: '未找到目标策略' };
+        if (input.mode !== 'PAPER') return { ok: false, error: '预览分支只支持模拟盘；不接实盘撮合' };
+        if (strategy.version !== input.approvedVersion) return { ok: false, error: '策略版本已变化，请重新审阅' };
+        const paperRule = paperRuleFor(strategy);
+        if (!paperRule || !state.guardrails.symbolWhitelist.includes(strategy.symbol)) {
+          return { ok: false, error: '模拟只支持有效的合约 EMA 交叉规则与已启用的执行、退出节点' };
+        }
+        if (![input.budgetUsd, input.maxLeverage, input.stopLossPct, input.maxDailyLossUsd].every((n) => Number.isFinite(n) && n > 0)
+            || !Number.isInteger(input.maxLeverage) || input.stopLossPct >= 100 ||
+            input.maxDailyLossUsd > state.guardrails.maxDailyLossUsd || ![1, 8, 24].includes(input.durationHours)) {
+          return { ok: false, error: '请核对授权时长、预算、杠杆与止损等风控边界' };
+        }
+
 
         const activeCount = state.deployments.filter((d) => d.status !== 'DEACTIVATED').length;
         if (activeCount >= state.guardrails.maxConcurrentStrategies) {
@@ -520,10 +537,11 @@ export const useAiProStore = create<AiProState>()(
 
         const subAcc = state.subAccounts.find((a) => a.id === input.subAccountId);
         if (!subAcc) return { ok: false, error: '请选择有效的专属 AI 策略子账户' };
-        if (input.mode === 'LIVE' && subAcc.balanceUsd < input.budgetUsd) {
+        if (!subAcc.allowFutures || !state.permissions.futuresConfirmed) return { ok: false, error: '所选子账户或全局合约权限未授权' };
+        if (subAcc.balanceUsd < input.budgetUsd / input.maxLeverage) {
           return {
             ok: false,
-            error: `所选 AI 子账户可用余额不足（当前 ${subAcc.balanceUsd.toFixed(0)} U < 预算 ${input.budgetUsd} U），请先手动从主账户划转资金`,
+            error: `所选 AI 子账户可用余额不足（当前 ${subAcc.balanceUsd.toFixed(0)} U，低于所需模拟保证金），请先手动从主账户划转资金`,
           };
         }
 
@@ -545,6 +563,8 @@ export const useAiProStore = create<AiProState>()(
           pnlUsd: 0,
           tradesCount: 0,
           approvedAt: now,
+          paperRule,
+          authorizedUntil: now + input.durationHours * 3_600_000,
           updatedAt: now,
         };
 
@@ -557,8 +577,7 @@ export const useAiProStore = create<AiProState>()(
             a.id === subAcc.id
               ? {
                   ...a,
-                  allocatedUsd:
-                    input.mode === 'LIVE' ? a.allocatedUsd + input.budgetUsd : a.allocatedUsd,
+                  allocatedUsd: a.allocatedUsd,
                   boundStrategyId: strategy.id,
                 }
               : a
@@ -567,13 +586,23 @@ export const useAiProStore = create<AiProState>()(
             id: `log-${now}`,
             timestamp: now,
             category: 'DEPLOY',
-            severity: input.mode === 'LIVE' ? 'WARNING' : 'INFO',
-            summary: `人工审批通过并部署【${input.mode === 'LIVE' ? '实盘 LIVE' : '模拟盘 PAPER'}】：${strategy.name} (${strategy.version})`,
+            severity: 'INFO',
+            summary: `人工审批通过并部署【模拟盘 PAPER】：${strategy.name} (${strategy.version})`,
             detail: `子账户 ${subAcc.name} · 预算 ${input.budgetUsd} U · 杠杆 ${input.maxLeverage}x · 止损 ${input.stopLossPct}%`,
           }),
         }));
 
         return { ok: true };
+      },
+
+      claimPaperBar: (deploymentId, closeAt) => {
+        const state = get();
+        const dep = state.deployments.find((d) => d.id === deploymentId);
+        if (!dep || state.killSwitchActive || dep.status !== 'RUNNING' || dep.mode !== 'PAPER' || !dep.paperRule ||
+            (dep.authorizedUntil ?? 0) <= Date.now() || closeAt <= (dep.lastProcessedBar ?? 0) || closeAt > Date.now() ||
+            closeAt <= Math.max(dep.approvedAt, dep.resumedAt ?? 0)) return false;
+        set({ deployments: state.deployments.map((d) => d.id === deploymentId ? { ...d, lastProcessedBar: closeAt } : d) });
+        return true;
       },
 
       pauseDeployment: (deploymentId) => {
@@ -598,10 +627,10 @@ export const useAiProStore = create<AiProState>()(
         if (get().killSwitchActive) return;
         const now = Date.now();
         const target = get().deployments.find((d) => d.id === deploymentId);
-        if (!target) return;
+        if (!target?.paperRule || (target.authorizedUntil ?? 0) <= now || currentDayPnl(target, now) <= -Math.min(target.maxDailyLossUsd, get().guardrails.maxDailyLossUsd)) return;
         set((state) => ({
           deployments: state.deployments.map((d) =>
-            d.id === deploymentId ? { ...d, status: 'RUNNING', updatedAt: now } : d
+            d.id === deploymentId ? { ...d, status: 'RUNNING', resumedAt: now, updatedAt: now } : d
           ),
           auditLogs: prependLog(state.auditLogs, {
             id: `log-${now}`,
@@ -682,7 +711,7 @@ export const useAiProStore = create<AiProState>()(
         set((state) => ({
           deployments: state.deployments.map((d) =>
             d.id === deploymentId
-              ? { ...d, pnlUsd: +(d.pnlUsd + realizedPnl).toFixed(2), updatedAt: now }
+              ? { ...d, pnlUsd: +(d.pnlUsd + realizedPnl).toFixed(2), dailyPnlDate: utcDay(now), dailyPnlUsd: +(currentDayPnl(d, now) + realizedPnl).toFixed(2), updatedAt: now }
               : d
           ),
           subAccounts: state.subAccounts.map((a) =>
@@ -910,13 +939,14 @@ export const useAiProStore = create<AiProState>()(
             ? {
                 ...m,
                 content:
-                  '欢迎来到 AIEX v2 · AI Pro 策略工作室。\n你可以用自然语言描述交易思路，或直接点击右侧策略画布节点进行参数微调与批注。任何逻辑变更都会自动生成新版本，经「代码检查 → 回测验证 → 人工审批」后方可进入独立子账户实盘运行。',
+                  '欢迎来到 AIEX v2 · AI Pro 策略工作室。\n你可以用自然语言描述交易思路，或直接点击右侧策略画布节点进行参数微调与批注。任何逻辑变更都会自动生成新版本，可检查、回测，并单独授权模拟运行；本预览未连接真实下单。',
               }
             : m
         );
         return {
           ...current,
           ...p,
+          deployments: (p.deployments ?? current.deployments).map((d) => !d.paperRule && d.status === 'RUNNING' ? { ...d, status: 'PAUSED' as const } : d),
           chatMessages: cleanedMessages,
         };
       },

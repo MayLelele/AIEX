@@ -163,7 +163,7 @@ export const usePaperStore = create<PaperTradingState>()(
           isMakerFill = false,
         } = input;
 
-        if (size <= 0 || executionPrice <= 0) {
+        if (![size, executionPrice, leverage].every((n) => Number.isFinite(n) && n > 0)) {
           return { ok: false, error: '请输入有效的委托数量与价格' };
         }
 
@@ -209,7 +209,7 @@ export const usePaperStore = create<PaperTradingState>()(
 
         // 市价单立即撮合成交（支持同币种同方向合并均价）
         const existingIdx = state.positions.findIndex(
-          (p) => p.symbol === symbol && p.side === side
+          (p) => p.symbol === symbol && p.side === side && p.source === source && p.deploymentId === deploymentId
         );
 
         let nextPositions = [...state.positions];

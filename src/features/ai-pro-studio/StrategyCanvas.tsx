@@ -39,6 +39,7 @@ function NodeIcon({ kind }: { kind: CanvasNodeKind }) {
 }
 
 interface StrategyCanvasProps {
+  marked: boolean;
   activeTab: CanvasTab;
   onTabChange: (tab: CanvasTab) => void;
   onAnnotateNode: (nodeId: string) => void;
@@ -46,6 +47,7 @@ interface StrategyCanvasProps {
 }
 
 export function StrategyCanvas({
+  marked,
   activeTab,
   onTabChange,
   onAnnotateNode,
@@ -555,11 +557,11 @@ export function StrategyCanvas({
           </div>
         )}
 
-        {activeTab === 'backtest' && <StrategyBacktestDrawer strategy={strategy} />}
+        {activeTab === 'backtest' && <StrategyBacktestDrawer strategy={strategy} marked={marked} />}
       </div>
 
       {/* 底部核心操作流水线 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-3.5 py-2.5">
+      <div className={cn("flex flex-wrap items-center justify-between gap-2 border bg-muted/30 px-3.5 py-2.5", marked ? "border-dashed border-sell" : "border-transparent border-t-border")} data-review="paper-approval">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -592,15 +594,16 @@ export function StrategyCanvas({
             className="inline-flex items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-accent cursor-pointer"
           >
             <Play className="h-3.5 w-3.5 text-buy" />
-            3. 模拟盘部署 (Paper)
+            3. 单独授权自动模拟
           </button>
           <button
             type="button"
-            onClick={() => void handleOpenDeploy('LIVE')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-warning px-3.5 py-1.5 text-xs font-semibold text-warning-foreground hover:opacity-90 cursor-pointer"
+            disabled
+            title="本预览未连接真实交易所"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-muted px-3.5 py-1.5 text-xs font-semibold text-muted-foreground"
           >
             <Rocket className="h-3.5 w-3.5" />
-            4. 实盘审批部署 (Live)
+            实盘未接入
           </button>
         </div>
       </div>
@@ -608,6 +611,7 @@ export function StrategyCanvas({
       {deployMode && (
         <DeployApprovalModal
           strategy={strategy}
+          marked={marked}
           initialMode={deployMode}
           onClose={() => setDeployMode(null)}
           onDeployed={onDeployedToMyStrategies}

@@ -17,6 +17,7 @@ import type { StrategyInterval } from '@/shared/ai-pro/types';
 import type { SymbolCode } from '@/shared/binance/types';
 import { cn } from '@/shared/lib/cn';
 import { useDeepSeekStore } from '@/shared/llm/deepseekStore';
+import { SinglePaperOrder } from './SinglePaperOrder';
 
 const QUICK_PROMPTS = [
   '调整为保守稳健风控，5x 杠杆，硬止损 1.2%，止盈 3.5%',
@@ -47,12 +48,14 @@ interface StrategyChatPanelProps {
   annotateNodeId: string | null;
   onClearAnnotate: () => void;
   onJumpToBacktest?: () => void;
+  marked: boolean;
 }
 
 export function StrategyChatPanel({
   annotateNodeId,
   onClearAnnotate,
   onJumpToBacktest,
+  marked,
 }: StrategyChatPanelProps) {
   const activeStrategyId = useAiProStore((s) => s.activeStrategyId);
   const strategies = useAiProStore((s) => s.strategies);
@@ -64,6 +67,7 @@ export function StrategyChatPanel({
   );
 
   const [input, setInput] = useState('');
+  const [intent, setIntent] = useState<'CHOOSE' | 'SINGLE' | 'STRATEGY'>('CHOOSE');
   const [showBuilder, setShowBuilder] = useState(false);
   const [builderSymbol, setBuilderSymbol] = useState<SymbolCode>('BTCUSDT');
   const [builderInterval, setBuilderInterval] = useState<StrategyInterval>('1h');
@@ -80,7 +84,7 @@ export function StrategyChatPanel({
 
   function handleSend(text?: string) {
     const content = (text ?? input).trim();
-    if (!content) return;
+    if (!content || intent !== 'STRATEGY') return;
     sendPromptToStrategy(content, annotateNodeId ?? undefined);
     setInput('');
     if (annotateNodeId) onClearAnnotate();
@@ -95,6 +99,17 @@ export function StrategyChatPanel({
 
   return (
     <section className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-card">
+      <div className={cn('m-2 shrink-0 space-y-2 rounded-lg border p-2 text-xs', marked ? 'border-dashed border-sell' : 'border-border')} data-review="two-intents">
+        <div className="font-semibold">{marked && <span className="mr-2 text-sell">新增 01</span>}同一对话 · 两种交易意图</div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="rounded border border-border px-2 py-1 aria-pressed:bg-secondary" aria-pressed={intent === 'SINGLE'} onClick={() => { setIntent('SINGLE'); setShowBuilder(false); }}>仅下这笔单</button>
+          <button type="button" className="rounded border border-border px-2 py-1 aria-pressed:bg-secondary" aria-pressed={intent === 'STRATEGY'} onClick={() => setIntent('STRATEGY')}>创建自动策略</button>
+        </div>
+        <p className="text-muted-foreground">单笔确认不会授权持续交易；创建策略只修改草稿。</p>
+      </div>
+      {intent === 'SINGLE' && <SinglePaperOrder defaultSymbol={activeStrategy?.symbol ?? 'BTCUSDT'} marked={marked} onBack={() => setIntent('CHOOSE')} />}
+      {intent === 'CHOOSE' && <p className="px-3 text-xs text-muted-foreground">请明确选择一种操作。暂未创建订单，也未授权策略。</p>}
+      {intent === 'STRATEGY' && <>
       {/* 顶部标题 */}
       <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
         <div className="flex items-center gap-2">
@@ -353,6 +368,7 @@ export function StrategyChatPanel({
           </button>
         </div>
       </div>
+      </>}
     </section>
   );
 }

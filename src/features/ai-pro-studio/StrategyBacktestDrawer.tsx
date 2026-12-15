@@ -1,17 +1,19 @@
 import { useState } from 'react';
 import { ArrowUpRight, FlaskConical, Loader2, Play, ShieldAlert } from 'lucide-react';
 import { useAiProStore } from '@/shared/ai-pro/aiProStore';
-import type { AiStrategy, StrategyBacktestMetrics } from '@/shared/ai-pro/types';
+import { closedBars, crossAt, ema } from '@/shared/ai-pro/paperSignal';
+import type { AiStrategy, StrategyBacktestMetrics, StrategyInterval } from '@/shared/ai-pro/types';
 import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn } from '@/shared/lib/cn';
 
 interface SimpleBar {
+  time: number;
   close: number;
   high: number;
   low: number;
 }
 
-async function fetchQuickBars(symbol: string, interval: string): Promise<{ bars: SimpleBar[]; real: boolean }> {
+async function fetchQuickBars(symbol: string, interval: StrategyInterval): Promise<{ bars: SimpleBar[]; real: boolean }> {
   try {
     const res = await fetch(
       `/binance-fapi/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=300`
@@ -20,11 +22,12 @@ async function fetchQuickBars(symbol: string, interval: string): Promise<{ bars:
     const raw = (await res.json()) as Array<[number, string, string, string, string]>;
     if (!Array.isArray(raw) || raw.length < 60) throw new Error('insufficient bars');
     return {
-      bars: raw.map((r) => ({
+      bars: closedBars(raw.map((r) => ({
+        time: Math.floor(r[0] / 1000),
         high: Number(r[2]),
         low: Number(r[3]),
         close: Number(r[4]),
-      })),
+      })), interval, Date.now()),
       real: true,
     };
   } catch {
@@ -41,6 +44,7 @@ async function fetchQuickBars(symbol: string, interval: string): Promise<{ bars:
       const delta = rand() * 0.018;
       price = Math.max(base * 0.6, price * (1 + delta));
       bars.push({
+        time: i,
         close: price,
         high: price * 1.006,
         low: price * 0.994,
@@ -48,17 +52,6 @@ async function fetchQuickBars(symbol: string, interval: string): Promise<{ bars:
     }
     return { bars, real: false };
   }
-}
-
-function calcEma(values: number[], period: number): number[] {
-  const k = 2 / (period + 1);
-  const out: number[] = [];
-  let prev = values[0] ?? 0;
-  for (let i = 0; i < values.length; i++) {
-    prev = i === 0 ? values[i] : values[i] * k + prev * (1 - k);
-    out.push(prev);
-  }
-  return out;
 }
 
 function simulateStrategyBacktest(
@@ -77,8 +70,8 @@ function simulateStrategyBacktest(
   const tpPct = Number(exitNode?.params.find((p) => p.key === 'takeProfitPct')?.value ?? 5.0) / 100;
 
   const closes = bars.map((b) => b.close);
-  const fast = calcEma(closes, emaFastP);
-  const slow = calcEma(closes, emaSlowP);
+  const fast = ema(closes, emaFastP);
+  const slow = ema(closes, emaSlowP);
 
   let equity = 10_000;
   let peak = equity;
@@ -95,14 +88,13 @@ function simulateStrategyBacktest(
 
   for (let i = Math.max(emaSlowP, 20); i < bars.length; i++) {
     const bar = bars[i];
+    const cross = crossAt(fast, slow, i);
     if (inPos) {
       const dir = inPos.side === 'LONG' ? 1 : -1;
       const move = ((bar.close - inPos.entry) / inPos.entry) * dir;
       const hitTp = move >= tpPct;
       const hitSl = move <= -slPct;
-      const crossExit =
-        (inPos.side === 'LONG' && fast[i] < slow[i]) ||
-        (inPos.side === 'SHORT' && fast[i] > slow[i]);
+      const crossExit = cross !== null && cross !== inPos.side;
 
       if (hitTp || hitSl || crossExit) {
         const netMove = (hitTp ? tpPct : hitSl ? -slPct : move) - feeRoundtrip;
@@ -121,11 +113,7 @@ function simulateStrategyBacktest(
         inPos = null;
       }
     } else {
-      if (fast[i] > slow[i] && fast[i - 1] <= slow[i - 1]) {
-        inPos = { entry: bar.close, side: 'LONG' };
-      } else if (fast[i] < slow[i] && fast[i - 1] >= slow[i - 1]) {
-        inPos = { entry: bar.close, side: 'SHORT' };
-      }
+      if (cross) inPos = { entry: bar.close, side: cross };
     }
 
     peak = Math.max(peak, equity);
@@ -162,7 +150,7 @@ function simulateStrategyBacktest(
   };
 }
 
-export function StrategyBacktestDrawer({ strategy }: { strategy: AiStrategy }) {
+export function StrategyBacktestDrawer({ strategy, marked }: { strategy: AiStrategy; marked: boolean }) {
   const saveBacktestMetrics = useAiProStore((s) => s.saveBacktestMetrics);
   const setActivePage = useLayoutStore((s) => s.setActivePage);
   const [running, setRunning] = useState(false);
@@ -174,7 +162,9 @@ export function StrategyBacktestDrawer({ strategy }: { strategy: AiStrategy }) {
     try {
       const { bars, real } = await fetchQuickBars(strategy.symbol, strategy.interval);
       const res = simulateStrategyBacktest(strategy, bars, real);
-      saveBacktestMetrics(strategy.id, res);
+      if (useAiProStore.getState().strategies.find((s) => s.id === strategy.id)?.version === strategy.version) {
+        saveBacktestMetrics(strategy.id, res);
+      }
     } finally {
       setRunning(false);
     }
@@ -197,6 +187,10 @@ export function StrategyBacktestDrawer({ strategy }: { strategy: AiStrategy }) {
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-4">
+      <div className={cn('rounded-lg border p-2 text-xs text-muted-foreground', marked ? 'border-dashed border-sell' : 'border-border')} data-review="shared-signal">
+        {marked && <span className="mr-2 font-semibold text-sell">新增 03</span>}同一 EMA 收盘交叉信号 · 历史估算不等同实时模拟成交
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <FlaskConical className="h-4 w-4 text-ai" />
@@ -329,7 +323,7 @@ export function StrategyBacktestDrawer({ strategy }: { strategy: AiStrategy }) {
           <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-[11px] text-warning">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>
-              风险提示：历史回测结果仅用于验证策略逻辑与参数敏感度，不代表实盘表现或未来收益保证。建议先通过模拟盘观察后再决定是否授权实盘。
+              快速回测与自动模拟共用 EMA 收盘交叉信号；回测按历史收盘估算，模拟盘用当时行情报价并实时监测止盈止损，成交与收益不可直接等同。离线仿真结果不会触发模拟下单。
             </span>
           </div>
         </>

@@ -17,6 +17,7 @@ export function AiProStudioPage() {
   const createBlankStrategy = useAiProStore((s) => s.createBlankStrategy);
 
   const [view, setView] = useState<StudioView>('studio');
+  const [marked, setMarked] = useState(true);
   const [canvasTab, setCanvasTab] = useState<CanvasTab>('canvas');
   const [annotateNodeId, setAnnotateNodeId] = useState<string | null>(null);
 
@@ -87,6 +88,9 @@ export function AiProStudioPage() {
           </div>
         </div>
 
+        <button type="button" onClick={() => setMarked(!marked)} aria-pressed={marked} className="rounded border border-border px-2 py-1 text-xs text-sell">
+          {marked ? '隐藏红框标注' : '显示红框标注'}
+        </button>
         {/* 右侧：当前策略切换器 + 新建策略 */}
         {view === 'studio' && (
           <div className="flex items-center gap-2">
@@ -129,11 +133,13 @@ export function AiProStudioPage() {
         {view === 'studio' && (
           <div className="grid h-full min-h-0 grid-cols-1 gap-3 xl:grid-cols-[380px_minmax(0,1fr)]">
             <StrategyChatPanel
+              marked={marked}
               annotateNodeId={annotateNodeId}
               onClearAnnotate={() => setAnnotateNodeId(null)}
               onJumpToBacktest={() => setCanvasTab('backtest')}
             />
             <StrategyCanvas
+              marked={marked}
               activeTab={canvasTab}
               onTabChange={setCanvasTab}
               onAnnotateNode={(nodeId) => setAnnotateNodeId(nodeId)}
@@ -151,7 +157,7 @@ export function AiProStudioPage() {
           />
         )}
         {view === 'running' && (
-          <MyStrategiesView
+          <MyStrategiesView marked={marked}
             onEditStrategy={(strategyId) => {
               setActiveStrategy(strategyId);
               setCanvasTab('canvas');

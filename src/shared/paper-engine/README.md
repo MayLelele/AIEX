@@ -16,3 +16,6 @@
 - `partialCloseAndBreakeven(positionId, markPrice, ratio)`：**🛡️ 利润守护者执行入口**——触及 `partialTpPrice` 时自动平掉 50% 仓位结算落袋净盈利，并将剩余 50% 仓位的止损价移至**真保本价**（开仓均价顺盈利方向偏移 `0.12%` 缓冲，覆盖双边手续费与资金费率/滑点，标记 `breakevenMoved: true`），同时写入 `PARTIAL_CLOSE_LONG / PARTIAL_CLOSE_SHORT` 流水供节点画布展示。
 - `closePosition(positionId, markPrice, reason)`：按当前标记价格平仓，扣除平仓手续费并结算净盈亏。
 - `onPriceTick(symbol, currentPrice)`：由行情层每次价格跳动触发，执行限价单触线成交（按 Maker 费率）、1R 落袋保本检查与 TP/SL 检查（已保本仓位触发止损时自动标记为 `🛡️ 触发保本止损 (BE)`）。
+
+## 模拟评审分支
+市价持仓按币种、方向、来源和部署 ID 匹配后才合并。单笔模拟与有部署标识的策略持仓不再因为方向相同而共用同一个持仓 ID。委托入口拒绝无效数量、价格与杠杆。

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAiProStore } from '@/shared/ai-pro/aiProStore';
+import { paperRuleFor } from '@/shared/ai-pro/paperSignal';
 import type { AiStrategy, DeployMode } from '@/shared/ai-pro/types';
 import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn, formatUsd } from '@/shared/lib/cn';
@@ -17,6 +18,7 @@ import { cn, formatUsd } from '@/shared/lib/cn';
 interface DeployApprovalModalProps {
   strategy: AiStrategy;
   initialMode: DeployMode;
+  marked?: boolean;
   onClose: () => void;
   onDeployed: () => void;
 }
@@ -24,6 +26,7 @@ interface DeployApprovalModalProps {
 export function DeployApprovalModal({
   strategy,
   initialMode,
+  marked = true,
   onClose,
   onDeployed,
 }: DeployApprovalModalProps) {
@@ -37,7 +40,10 @@ export function DeployApprovalModal({
   const exitNode = strategy.nodes.find((n) => n.id === 'node-exit');
   const filterNode = strategy.nodes.find((n) => n.id === 'node-ai-filter');
 
-  const [mode, setMode] = useState<DeployMode>(initialMode);
+  const mode = initialMode;
+  const [durationHours, setDurationHours] = useState(8);
+  const [approvedVersion] = useState(strategy.version);
+  const rule = paperRuleFor(strategy);
   const [subAccountId, setSubAccountId] = useState(subAccounts[0]?.id ?? '');
   const [budgetUsd, setBudgetUsd] = useState(
     Number(execNode?.params.find((p) => p.key === 'budgetUsd')?.value ?? 2000)
@@ -56,6 +62,7 @@ export function DeployApprovalModal({
     strategy.marketType !== 'USDS_M_FUTURES'
   );
   const [explicitApproved, setExplicitApproved] = useState(false);
+  const submitted = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [newSubName, setNewSubName] = useState('');
   const [creatingSub, setCreatingSub] = useState(false);
@@ -70,6 +77,7 @@ export function DeployApprovalModal({
     );
     if (res.ok && res.id) {
       setSubAccountId(res.id);
+      setExplicitApproved(false);
       setNewSubName('');
       setCreatingSub(false);
     } else if (res.error) {
@@ -78,6 +86,7 @@ export function DeployApprovalModal({
   }
 
   function handleSubmit() {
+    if (submitted.current) return;
     setError(null);
     if (isFutures && !futuresSecondConfirm) {
       setError('合约交易属于高风险操作，请先勾选合约权限二次确认');
@@ -87,8 +96,11 @@ export function DeployApprovalModal({
       setError('请先勾选显式风险告知与人工审批确认');
       return;
     }
+    submitted.current = true;
     const res = deployStrategy({
       strategyId: strategy.id,
+      approvedVersion,
+      durationHours,
       mode,
       subAccountId,
       budgetUsd,
@@ -97,6 +109,7 @@ export function DeployApprovalModal({
       maxDailyLossUsd,
     });
     if (!res.ok) {
+      submitted.current = false;
       setError(res.error ?? '部署失败');
       return;
     }
@@ -116,7 +129,7 @@ export function DeployApprovalModal({
                 策略部署人工审批 · {strategy.name} ({strategy.version})
               </h3>
               <p className="text-[11px] text-muted-foreground">
-                安全规则：模拟盘与实盘独立运行，实盘需单独显式审批与子账户隔离
+                仅批准持续模拟；不会使用真实交易账户或发送真钱订单
               </p>
             </div>
           </div>
@@ -136,7 +149,7 @@ export function DeployApprovalModal({
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setMode('PAPER')}
+                disabled
                 className={cn(
                   'rounded-lg border p-3 text-left transition-colors cursor-pointer',
                   mode === 'PAPER'
@@ -151,7 +164,7 @@ export function DeployApprovalModal({
               </button>
               <button
                 type="button"
-                onClick={() => setMode('LIVE')}
+                disabled
                 className={cn(
                   'rounded-lg border p-3 text-left transition-colors cursor-pointer',
                   mode === 'LIVE'
@@ -161,7 +174,7 @@ export function DeployApprovalModal({
               >
                 <div className="font-semibold text-warning">实盘交易 (Live Sub-Account)</div>
                 <div className="mt-0.5 text-[11px] text-muted-foreground">
-                  在专属 AI 策略子账户独立运行，与主账户完全物理隔离
+                  未连接真实交易；本预览不可批准实盘
                 </div>
               </button>
             </div>
@@ -201,7 +214,7 @@ export function DeployApprovalModal({
 
             <select
               value={subAccountId}
-              onChange={(e) => setSubAccountId(e.target.value)}
+              onChange={(e) => { setSubAccountId(e.target.value); setExplicitApproved(false); }}
               className="w-full rounded-lg border border-input bg-muted px-3 py-2 text-xs text-foreground"
             >
               {subAccounts.map((acc) => (
@@ -245,7 +258,7 @@ export function DeployApprovalModal({
                 <input
                   type="number"
                   value={budgetUsd}
-                  onChange={(e) => setBudgetUsd(Number(e.target.value))}
+                  onChange={(e) => { setBudgetUsd(Number(e.target.value)); setExplicitApproved(false); }}
                   className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
                 />
               </label>
@@ -257,7 +270,7 @@ export function DeployApprovalModal({
                   max={guardrails.maxLeverage}
                   disabled={!isFutures}
                   value={isFutures ? maxLeverage : 1}
-                  onChange={(e) => setMaxLeverage(Number(e.target.value))}
+                  onChange={(e) => { setMaxLeverage(Number(e.target.value)); setExplicitApproved(false); }}
                   className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground disabled:opacity-50"
                 />
               </label>
@@ -267,7 +280,7 @@ export function DeployApprovalModal({
                   type="number"
                   step={0.1}
                   value={stopLossPct}
-                  onChange={(e) => setStopLossPct(Number(e.target.value))}
+                  onChange={(e) => { setStopLossPct(Number(e.target.value)); setExplicitApproved(false); }}
                   className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
                 />
               </label>
@@ -277,13 +290,20 @@ export function DeployApprovalModal({
                   type="number"
                   step={50}
                   value={maxDailyLossUsd}
-                  onChange={(e) => setMaxDailyLossUsd(Number(e.target.value))}
+                  onChange={(e) => { setMaxDailyLossUsd(Number(e.target.value)); setExplicitApproved(false); }}
                   className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
                 />
               </label>
             </div>
           </div>
 
+          <div className={cn('space-y-2 rounded-lg border p-3', marked ? 'border-dashed border-sell' : 'border-border')} data-review="frozen-rule">
+            <div className="font-semibold">{marked && <span className="mr-2 text-sell">新增 02</span>}持续授权与运行规则 · {strategy.version}</div>
+            {strategy.version !== approvedVersion && <p className="text-sell">策略版本已变化，请关闭后重新审批。</p>}
+            <p>{rule ? `${rule.interval} 收盘 EMA${rule.fast}/${rule.slow}；反向交叉平仓；硬止损与 ${rule.takeProfitPct}% 止盈。` : '当前草稿不符合支持的合约模拟规则。'}</p>
+            <p className="text-muted-foreground">仅此处列出的规则会运行：市价模拟，不运行 Python、RSI、成交量／AI 过滤及分批止盈。授权参数随实例冻结；到期暂停，保留持仓与委托。</p>
+            <label>授权时长 <select value={durationHours} onChange={(e) => { setDurationHours(Number(e.target.value)); setExplicitApproved(false); }} className="rounded border border-border bg-background px-2"><option value="1">1 小时</option><option value="8">8 小时</option><option value="24">24 小时</option></select></label>
+          </div>
           {/* 4. 二次确认与风险告知 */}
           <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
             {isFutures && (
@@ -307,7 +327,7 @@ export function DeployApprovalModal({
                 className="mt-0.5 accent-buy"
               />
               <span className="text-[11px] text-muted-foreground">
-                我已审阅策略画布逻辑、Python 代码与风控上限。我理解自动化测试不保证盈利，且实盘部署后与模拟盘独立运行；随时可暂停（保留仓位）或停用（自动平仓撤单）。
+                我同意仅在模拟环境按上述规则、账户、预算与时长持续运行。暂停保留仓位及委托；停用会发起平仓撤单。
               </span>
             </label>
           </div>
@@ -336,6 +356,7 @@ export function DeployApprovalModal({
             </button>
             <button
               type="button"
+              disabled={!rule || mode !== "PAPER" || strategy.version !== approvedVersion}
               onClick={handleSubmit}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition-opacity hover:opacity-90 cursor-pointer',

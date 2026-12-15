@@ -2,13 +2,16 @@ import { useEffect, useRef } from 'react';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { type OrderSide, usePaperStore } from '@/shared/paper-engine/paperStore';
 import { useAiProStore } from './aiProStore';
+import { fetchBinanceCandles } from '@/shared/binance/publicRest';
+import { closedBars, crossAt, currentDayPnl, ema, intervalSeconds } from './paperSignal';
 
 /**
  * 执行指定 AI Pro 部署策略的开仓指令，真实写入交易台 paperStore 撮合引擎
  */
 export function executeDeploymentSignal(
   deploymentId: string,
-  forcedSide?: OrderSide
+  forcedSide?: OrderSide,
+  paperSignalAt?: number
 ): { ok: boolean; error?: string } {
   const aiState = useAiProStore.getState();
   if (aiState.killSwitchActive) {
@@ -21,10 +24,19 @@ export function executeDeploymentSignal(
     return { ok: false, error: '策略未处于运行中状态，请先恢复运行' };
   }
 
-  const strategy = aiState.strategies.find((s) => s.id === dep.strategyId);
+  if (dep.mode !== 'PAPER' || !dep.paperRule || (dep.authorizedUntil ?? 0) <= Date.now()) {
+    return { ok: false, error: '此实例没有有效的模拟授权，请重新审批' };
+  }
+  if (!forcedSide || !aiState.permissions.allowFuturesTrading || !aiState.permissions.futuresConfirmed ||
+      !aiState.subAccounts.some((a) => a.id === dep.subAccountId && a.allowFutures) ||
+      !aiState.guardrails.symbolWhitelist.includes(dep.symbol) ||
+      dep.maxLeverage > aiState.guardrails.maxLeverage ||
+      currentDayPnl(dep) <= -Math.min(dep.maxDailyLossUsd, aiState.guardrails.maxDailyLossUsd)) {
+    return { ok: false, error: '当前实例不符合授权与风险边界' };
+  }
   const ticker = useMarketStore.getState().tickers[dep.symbol];
   const price = ticker?.lastPrice;
-  if (!Number.isFinite(price) || price <= 0) {
+  if (!Number.isFinite(price) || price <= 0 || (paperSignalAt && useMarketStore.getState().status !== 'binance-live')) {
     return { ok: false, error: '当前实时行情尚未就绪，请稍候重试' };
   }
 
@@ -35,33 +47,19 @@ export function executeDeploymentSignal(
     };
   }
 
-  const side: OrderSide =
-    forcedSide ?? (ticker.priceChangePercent >= 0 ? 'LONG' : 'SHORT');
+  const side = forcedSide;
 
   const decimals = dep.symbol === 'BTCUSDT' ? 3 : dep.symbol === 'ETHUSDT' ? 2 : 1;
   const priceDecimals = dep.symbol === 'BTCUSDT' ? 1 : dep.symbol === 'ETHUSDT' ? 2 : 3;
-  const size = Math.max(
-    dep.symbol === 'BTCUSDT' ? 0.002 : dep.symbol === 'ETHUSDT' ? 0.05 : 1,
-    Number((dep.budgetUsd / price).toFixed(decimals))
-  );
-
-  const exitNode = strategy?.nodes.find((n) => n.id === 'node-exit');
+  const scale = 10 ** decimals;
+  const size = Math.floor(dep.budgetUsd / price * scale) / scale;
+  if (size <= 0) return { ok: false, error: '预算不足以达到最小模拟数量' };
   const slPct = dep.stopLossPct / 100;
-  const tpPct =
-    Number(exitNode?.params.find((p) => p.key === 'takeProfitPct')?.value ?? dep.stopLossPct * 2.2) /
-    100;
-  const partialTpEnabled = Boolean(
-    exitNode?.params.find((p) => p.key === 'partialTp')?.value ?? true
-  );
+  const tpPct = dep.paperRule.takeProfitPct / 100;
 
   const dir = side === 'LONG' ? 1 : -1;
   const stopLoss = Number((price * (1 - dir * slPct)).toFixed(priceDecimals));
   const takeProfit = Number((price * (1 + dir * tpPct)).toFixed(priceDecimals));
-  const partialTpPrice = partialTpEnabled
-    ? Number((price * (1 + dir * slPct)).toFixed(priceDecimals))
-    : undefined;
-
-  const modeLabel = dep.mode === 'LIVE' ? '实盘' : '模拟盘';
   const res = usePaperStore.getState().placeOrder({
     symbol: dep.symbol,
     side,
@@ -71,12 +69,11 @@ export function executeDeploymentSignal(
     executionPrice: price,
     takeProfit,
     stopLoss,
-    partialTpPrice,
     source: 'AI_AGENT',
     deploymentId: dep.id,
     strategyName: dep.strategyName,
-    aiReason: `[AI Pro · ${modeLabel}] ${dep.strategyName} (${dep.strategyVersion}) · SL ${stopLoss} / TP ${takeProfit}`,
-    triggerTitle: `AI Pro 策略画布信号 (${dep.symbol})`,
+    aiReason: `[AI Pro · 模拟盘] ${dep.strategyName} (${dep.strategyVersion}) · SL ${stopLoss} / TP ${takeProfit}`,
+    triggerTitle: paperSignalAt ? `EMA 收盘交叉 · ${new Date(paperSignalAt).toLocaleString()}` : '人工触发 · 并非策略信号',
   });
 
   if (res.ok) {
@@ -121,7 +118,6 @@ export function closeDeploymentPositions(deploymentId: string, reason?: string):
  */
 export function useAiProRunner() {
   const syncedTradeIdsRef = useRef<Set<string>>(new Set());
-  const lastAutoExecRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     // 初始化已存在的历史成交 ID，避免重复结算
@@ -150,34 +146,46 @@ export function useAiProRunner() {
       }
     });
 
-    const timer = window.setInterval(() => {
-      const aiState = useAiProStore.getState();
-      if (aiState.killSwitchActive) return;
-
-      const paper = usePaperStore.getState();
-      const now = Date.now();
-
-      for (const dep of aiState.deployments) {
-        if (dep.status !== 'RUNNING') continue;
-        const hasOpenPos = paper.positions.some((p) => p.deploymentId === dep.id);
-        if (hasOpenPos) continue;
-
-        const lastRun = lastAutoExecRef.current[dep.id] ?? 0;
-        // 同一部署策略冷却 60 秒后再自动巡检开仓，避免刷单
-        if (now - lastRun < 60_000) continue;
-
-        const ticker = useMarketStore.getState().tickers[dep.symbol];
-        if (!ticker || !Number.isFinite(ticker.lastPrice) || ticker.lastPrice <= 0) continue;
-
-        // 当 24h 动量明确（|涨跌幅| >= 0.35%）时自动触发一次策略开仓
-        if (Math.abs(ticker.priceChangePercent) >= 0.35) {
-          lastAutoExecRef.current[dep.id] = now;
-          executeDeploymentSignal(dep.id);
-        }
-      }
-    }, 15_000);
+    let busy = false;
+    const controller = new AbortController();
+    async function tick() {
+      if (busy || controller.signal.aborted) return;
+      busy = true;
+      try {
+        const ai = useAiProStore.getState();
+        if (ai.killSwitchActive) return;
+        const running = ai.deployments.filter((d) => d.mode === 'PAPER' && d.status === 'RUNNING' && d.paperRule);
+        await Promise.all(running.map(async (dep) => {
+          const rule = dep.paperRule!;
+          if ((dep.authorizedUntil ?? 0) <= Date.now()) { ai.pauseDeployment(dep.id); return; }
+          if (currentDayPnl(dep) <= -Math.min(dep.maxDailyLossUsd, ai.guardrails.maxDailyLossUsd)) { ai.pauseDeployment(dep.id); return; }
+          try {
+            const bars = closedBars(await fetchBinanceCandles(dep.symbol, rule.interval, 300, controller.signal), rule.interval, Date.now());
+            const last = bars.at(-1);
+            if (!last || bars.length <= rule.slow || controller.signal.aborted || useMarketStore.getState().status !== 'binance-live') return;
+            const closeAt = (last.time + intervalSeconds[rule.interval]) * 1000;
+            if (Date.now() - closeAt > 90_000 || !ai.claimPaperBar(dep.id, closeAt)) return;
+            const closes = bars.map((bar) => bar.close);
+            const side = crossAt(ema(closes, rule.fast), ema(closes, rule.slow), closes.length - 1);
+            if (!side) return;
+            const paper = usePaperStore.getState();
+            const positions = paper.positions.filter((p) => p.deploymentId === dep.id);
+            if (positions.length) {
+              const quote = useMarketStore.getState().tickers[dep.symbol]?.lastPrice ?? 0;
+              if (quote > 0 && positions.some((p) => p.side !== side)) closeDeploymentPositions(dep.id, '反向 EMA 收盘交叉 · 模拟平仓');
+              return;
+            }
+            if (!paper.openOrders.some((o) => o.deploymentId === dep.id)) executeDeploymentSignal(dep.id, side, closeAt);
+          } catch {
+            // 断网或数据缺失时不产生替代交易信号。
+          }
+        }));
+      } finally { busy = false; }
+    }
+    const timer = window.setInterval(() => void tick(), 15_000);
 
     return () => {
+      controller.abort();
       unsubscribe();
       window.clearInterval(timer);
     };

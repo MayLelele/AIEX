@@ -26,10 +26,11 @@ import { calcPositionMetrics, usePaperStore } from '@/shared/paper-engine/paperS
 import { DeployApprovalModal } from './DeployApprovalModal';
 
 interface MyStrategiesViewProps {
+  marked: boolean;
   onEditStrategy: (strategyId: string) => void;
 }
 
-export function MyStrategiesView({ onEditStrategy }: MyStrategiesViewProps) {
+export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewProps) {
   const strategies = useAiProStore((s) => s.strategies);
   const deployments = useAiProStore((s) => s.deployments);
   const subAccounts = useAiProStore((s) => s.subAccounts);
@@ -306,7 +307,7 @@ export function MyStrategiesView({ onEditStrategy }: MyStrategiesViewProps) {
                             : 'bg-ai/15 text-ai ring-1 ring-ai/30'
                         )}
                       >
-                        {dep.mode === 'LIVE' ? '实盘 LIVE' : '模拟盘 PAPER'}
+                        {dep.mode === 'LIVE' ? '历史演示 LIVE · 未接实盘' : '模拟盘 PAPER'}
                       </span>
                       <span
                         className={cn(
@@ -319,12 +320,15 @@ export function MyStrategiesView({ onEditStrategy }: MyStrategiesViewProps) {
                         {dep.status === 'RUNNING'
                           ? '运行中'
                           : dep.status === 'PAUSED'
-                            ? '已暂停（保留持仓）'
+                            ? '已暂停（保留仓位和委托）'
                             : '已停用（已平仓撤单）'}
                       </span>
                       <span className="text-[11px] text-muted-foreground font-tabular">
                         {dep.strategyVersion}
                       </span>
+                    </div>
+                    <div className={cn("mt-1 rounded p-1 text-[11px] text-muted-foreground", marked && "border border-dashed border-sell")} data-review="deployment-status">
+                      {dep.paperRule ? `EMA${dep.paperRule.fast}/${dep.paperRule.slow} · ${dep.paperRule.interval} 收盘 · 授权至 ${new Date(dep.authorizedUntil ?? 0).toLocaleString()}` : '旧版实例无新授权；可停用，不会自动开仓。'}
                     </div>
                     <h3 className="mt-1.5 text-sm font-semibold text-foreground">
                       {dep.strategyName}
@@ -491,12 +495,13 @@ export function MyStrategiesView({ onEditStrategy }: MyStrategiesViewProps) {
                       {dep.mode === 'PAPER' && (
                         <button
                           type="button"
+                          disabled
                           onClick={() => void handlePromoteToLive(dep.strategyId)}
                           className="inline-flex items-center gap-1 rounded-lg bg-warning/15 px-2.5 py-1.5 text-xs font-semibold text-warning ring-1 ring-warning/30 hover:bg-warning/25 cursor-pointer"
-                          title="保留模拟盘运行，同时为该策略单独提交实盘子账户审批部署"
+                          title="本预览未连接真实交易"
                         >
                           <Rocket className="h-3.5 w-3.5" />
-                          转实盘
+                          实盘未接入
                         </button>
                       )}
 
@@ -512,7 +517,7 @@ export function MyStrategiesView({ onEditStrategy }: MyStrategiesViewProps) {
                       ) : (
                         <button
                           type="button"
-                          disabled={killSwitchActive}
+                          disabled={killSwitchActive || !dep.paperRule || (dep.authorizedUntil ?? 0) <= Date.now()}
                           onClick={() => resumeDeployment(dep.id)}
                           className="inline-flex items-center gap-1 rounded-lg bg-buy/15 px-2.5 py-1.5 text-xs font-medium text-buy ring-1 ring-buy/30 hover:bg-buy/25 disabled:opacity-40 cursor-pointer"
                         >

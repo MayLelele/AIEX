@@ -1,4 +1,5 @@
 import type { SymbolCode } from '@/shared/binance/types';
+import type { PaperRule } from './paperSignal';
 
 export type StrategyCategory = 'TRADING' | 'OPPORTUNITY' | 'INSIGHT';
 export type MarketType = 'USDS_M_FUTURES' | 'SPOT';
@@ -90,6 +91,12 @@ export interface StrategyDeployment {
   pnlUsd: number;
   tradesCount: number;
   approvedAt: number;
+  paperRule?: PaperRule;
+  authorizedUntil?: number;
+  lastProcessedBar?: number;
+  resumedAt?: number;
+  dailyPnlDate?: string;
+  dailyPnlUsd?: number;
   updatedAt: number;
 }
 
