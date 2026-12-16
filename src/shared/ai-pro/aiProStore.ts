@@ -6,6 +6,7 @@ import { usePaperStore } from '@/shared/paper-engine/paperStore';
 import {
   compilePromptIntoStrategy,
   createStrategyFromTemplate,
+  createStrategyStarter,
   generatePythonFromNodes,
   HUB_TEMPLATES,
   syncNodeSubtitles,
@@ -150,7 +151,7 @@ interface AiProState {
   setActiveStrategy: (id: string) => void;
   setSelectedNode: (nodeId: string) => void;
   cloneFromHub: (template: HubTemplate, mode: 'CUSTOMIZE' | 'COPY') => AiStrategy;
-  createBlankStrategy: (name?: string) => AiStrategy;
+  createStarterDraft: (kind: 'EXAMPLE' | 'CUSTOM') => AiStrategy;
   sendPromptToStrategy: (promptText: string, targetNodeId?: string) => void;
   updateNodeParam: (
     strategyId: string,
@@ -252,10 +253,8 @@ export const useAiProStore = create<AiProState>()(
         return created;
       },
 
-      createBlankStrategy: (name) => {
-        const created = createStrategyFromTemplate(HUB_TEMPLATES[0]);
-        created.name = name?.trim() || `自定义 AI 策略 #${get().strategies.length + 1}`;
-        created.hubTemplateId = undefined;
+      createStarterDraft: (kind) => {
+        const created = createStrategyStarter(kind, `我的策略草稿 #${get().strategies.length + 1}`);
         const now = Date.now();
         set((state) => ({
           strategies: [created, ...state.strategies],
@@ -264,10 +263,12 @@ export const useAiProStore = create<AiProState>()(
           chatMessages: [
             ...state.chatMessages,
             {
-              id: `msg-${now}`,
+              id: `msg-starter-${created.id}`,
               strategyId: created.id,
               role: 'assistant',
-              content: `已新建空白策略 **${created.name}**。请用自然语言告诉我：交易标的、周期、进场信号、预算与止损要求，我会自动编排策略画布与 Python 代码。`,
+              content: kind === 'EXAMPLE'
+                ? '已创建独立示例草稿。15 分钟 K 线收盘后，EMA20 上穿 EMA50 做多、下穿做空；有仓位时遇到反向交叉先平仓。可在画布修改参数并手动回测。未下单、未启用策略。'
+                : '已创建独立草稿，画布里的参数只是可编辑起点。可直接点画布节点自行配置，或在这里描述标的、周期、开平仓条件与风险限制。未下单、未启用策略。',
               timestamp: now,
             },
           ],

@@ -4,7 +4,7 @@ import { MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProS
 import { cn } from '@/shared/lib/cn';
 import { MyStrategiesView } from './MyStrategiesView';
 import { type CanvasTab, StrategyCanvas } from './StrategyCanvas';
-import { StrategyChatPanel } from './StrategyChatPanel';
+import { type TradeIntent, StrategyChatPanel } from './StrategyChatPanel';
 import { StrategyHubView } from './StrategyHubView';
 
 type StudioView = 'studio' | 'hub' | 'running';
@@ -14,7 +14,7 @@ export function AiProStudioPage() {
   const activeStrategyId = useAiProStore((s) => s.activeStrategyId);
   const deployments = useAiProStore((s) => s.deployments);
   const setActiveStrategy = useAiProStore((s) => s.setActiveStrategy);
-  const createBlankStrategy = useAiProStore((s) => s.createBlankStrategy);
+  const [intent, setIntent] = useState<TradeIntent>('CHOOSE');
 
   const [view, setView] = useState<StudioView>('studio');
   const [marked, setMarked] = useState(true);
@@ -115,7 +115,7 @@ export function AiProStudioPage() {
             <button
               type="button"
               onClick={() => {
-                createBlankStrategy();
+                setIntent('STRATEGY');
                 setAnnotateNodeId(null);
                 setCanvasTab('canvas');
               }}
@@ -134,6 +134,12 @@ export function AiProStudioPage() {
           <div className="grid h-full min-h-0 grid-cols-1 gap-3 xl:grid-cols-[380px_minmax(0,1fr)]">
             <StrategyChatPanel
               marked={marked}
+              intent={intent}
+              onIntentChange={setIntent}
+              onStarterCreated={() => {
+                setAnnotateNodeId(null);
+                setCanvasTab('canvas');
+              }}
               annotateNodeId={annotateNodeId}
               onClearAnnotate={() => setAnnotateNodeId(null)}
               onJumpToBacktest={() => setCanvasTab('backtest')}

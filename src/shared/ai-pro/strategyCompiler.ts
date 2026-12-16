@@ -574,3 +574,29 @@ export function createStrategyFromTemplate(template: HubTemplate): AiStrategy {
   base.pythonCode = generatePythonFromNodes(base);
   return base;
 }
+
+export function createStrategyStarter(kind: 'EXAMPLE' | 'CUSTOM', customName?: string): AiStrategy {
+  const draft = createStrategyFromTemplate(HUB_TEMPLATES[0]);
+  draft.name = kind === 'EXAMPLE' ? '示例 · BTC 15 分钟均线交叉' : customName?.trim() || '我的策略草稿';
+  draft.description = kind === 'EXAMPLE'
+    ? '仅用于模拟练习：15 分钟 K 线收盘确认 EMA20/50 交叉；反向信号先平仓。'
+    : '从可编辑的基础配置开始，可在画布逐项修改，也可用对话描述自己的规则。';
+  draft.interval = '15m';
+  draft.prompt = kind === 'EXAMPLE' ? 'BTCUSDT 15m 收盘 EMA20/50 交叉，1x，名义预算 100 USDT，止损 2%，止盈 4%。' : '';
+  draft.hubTemplateId = undefined;
+  draft.nodes = syncNodeSubtitles(buildDefaultNodes({
+    symbol: draft.symbol, marketType: draft.marketType, interval: draft.interval,
+    category: draft.category, leverage: 1, budgetUsd: 100, stopLossPct: 2, takeProfitPct: 4,
+    partialTp: false,
+  }).map((node) => ({
+    ...node,
+    enabled: node.id === 'node-ai-filter' ? false : node.enabled,
+    params: node.params.map((param) => {
+      if (param.key === 'orderType') return { ...param, value: 'MARKET' };
+      if (param.key === 'volumeConfirm' || param.key === 'smartMoneyGate') return { ...param, value: false };
+      return param;
+    }),
+  })));
+  draft.pythonCode = generatePythonFromNodes(draft);
+  return draft;
+}

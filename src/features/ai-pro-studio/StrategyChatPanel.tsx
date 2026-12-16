@@ -44,7 +44,12 @@ const STYLE_PRESETS = [
   },
 ] as const;
 
+export type TradeIntent = 'CHOOSE' | 'SINGLE' | 'STRATEGY';
+
 interface StrategyChatPanelProps {
+  intent: TradeIntent;
+  onIntentChange: (intent: TradeIntent) => void;
+  onStarterCreated: () => void;
   annotateNodeId: string | null;
   onClearAnnotate: () => void;
   onJumpToBacktest?: () => void;
@@ -52,6 +57,9 @@ interface StrategyChatPanelProps {
 }
 
 export function StrategyChatPanel({
+  intent,
+  onIntentChange,
+  onStarterCreated,
   annotateNodeId,
   onClearAnnotate,
   onJumpToBacktest,
@@ -67,7 +75,8 @@ export function StrategyChatPanel({
   );
 
   const [input, setInput] = useState('');
-  const [intent, setIntent] = useState<'CHOOSE' | 'SINGLE' | 'STRATEGY'>('CHOOSE');
+  const createStarterDraft = useAiProStore((s) => s.createStarterDraft);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [showBuilder, setShowBuilder] = useState(false);
   const [builderSymbol, setBuilderSymbol] = useState<SymbolCode>('BTCUSDT');
   const [builderInterval, setBuilderInterval] = useState<StrategyInterval>('1h');
@@ -90,6 +99,14 @@ export function StrategyChatPanel({
     if (annotateNodeId) onClearAnnotate();
   }
 
+  function openStarter(kind: 'EXAMPLE' | 'CUSTOM') {
+    createStarterDraft(kind);
+    setInput('');
+    setShowBuilder(false);
+    onStarterCreated();
+    if (kind === 'CUSTOM') inputRef.current?.focus();
+  }
+
   function handleGuidedBuild() {
     const preset = STYLE_PRESETS.find((s) => s.id === builderStyle) ?? STYLE_PRESETS[0];
     const prompt = `构建 ${builderSymbol} ${builderInterval} ${preset.label}策略：${preset.suffix}`;
@@ -102,12 +119,12 @@ export function StrategyChatPanel({
       <div className={cn('m-2 shrink-0 space-y-2 rounded-lg border p-2 text-xs', marked ? 'border-dashed border-sell' : 'border-border')} data-review="two-intents">
         <div className="font-semibold">{marked && <span className="mr-2 text-sell">新增 01</span>}同一对话 · 两种交易意图</div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="rounded border border-border px-2 py-1 aria-pressed:bg-secondary" aria-pressed={intent === 'SINGLE'} onClick={() => { setIntent('SINGLE'); setShowBuilder(false); }}>仅下这笔单</button>
-          <button type="button" className="rounded border border-border px-2 py-1 aria-pressed:bg-secondary" aria-pressed={intent === 'STRATEGY'} onClick={() => setIntent('STRATEGY')}>创建自动策略</button>
+          <button type="button" className="rounded border border-border px-2 py-1 aria-pressed:bg-secondary" aria-pressed={intent === 'SINGLE'} onClick={() => { onIntentChange('SINGLE'); setShowBuilder(false); }}>仅下这笔单</button>
+          <button type="button" className="rounded border border-border px-2 py-1 aria-pressed:bg-secondary" aria-pressed={intent === 'STRATEGY'} onClick={() => onIntentChange('STRATEGY')}>创建自动策略</button>
         </div>
         <p className="text-muted-foreground">单笔确认不会授权持续交易；创建策略只修改草稿。</p>
       </div>
-      {intent === 'SINGLE' && <SinglePaperOrder defaultSymbol={activeStrategy?.symbol ?? 'BTCUSDT'} marked={marked} onBack={() => setIntent('CHOOSE')} />}
+      {intent === 'SINGLE' && <SinglePaperOrder defaultSymbol={activeStrategy?.symbol ?? 'BTCUSDT'} marked={marked} onBack={() => onIntentChange('CHOOSE')} />}
       {intent === 'CHOOSE' && <p className="px-3 text-xs text-muted-foreground">请明确选择一种操作。暂未创建订单，也未授权策略。</p>}
       {intent === 'STRATEGY' && <>
       {/* 顶部标题 */}
@@ -228,6 +245,20 @@ export function StrategyChatPanel({
         </div>
       )}
 
+      <div className={cn('mx-2 mt-2 shrink-0 space-y-2 rounded-lg border p-2 text-xs', marked ? 'border-dashed border-sell' : 'border-border')} data-review="strategy-starters">
+        <h3 className="font-semibold">{marked && <span className="mr-2 text-sell">新增</span>}从哪里开始？</h3>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <button type="button" onClick={() => openStarter('EXAMPLE')} className="rounded-md border border-border bg-muted/40 p-2 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+            <span className="block font-medium">给我一个示例</span>
+            <span className="block text-[11px] text-muted-foreground">BTC · 15 分钟 · EMA20/50 交叉</span>
+          </button>
+          <button type="button" onClick={() => openStarter('CUSTOM')} className="rounded-md border border-border bg-muted/40 p-2 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+            <span className="block font-medium">我有一个想法</span>
+            <span className="block text-[11px] text-muted-foreground">自己在画布配置，或用对话描述</span>
+          </button>
+        </div>
+        <p className="text-[11px] text-muted-foreground">两项都只新建独立草稿，不影响现有策略，也不会下单或授权。</p>
+      </div>
       {/* 对话消息流 */}
       <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-3.5">
         {messages.map((msg) => (
@@ -345,6 +376,8 @@ export function StrategyChatPanel({
         )}
         <div className="flex items-end gap-2">
           <textarea
+            ref={inputRef}
+            aria-label="输入你的策略想法"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
