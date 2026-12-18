@@ -11,7 +11,7 @@
 - 面板标题带箭头，**默认收起**（收起时只显示标题与可用余额），点击展开/收起；展开状态记忆在 `localStorage`（键 `ai-futures-trade-panel-expanded`）。箭头旋转用 `springSnappy`，表单高度折叠用 `springGentle`。
 - 委托类型胶囊使用 `motion` 的 `layoutId` 共享动画。
 - 限价输入框与止盈止损面板使用 `AnimatePresence` 实现平滑高度折叠。
-- **AI Pro 策略直连（v2.0）**：面板顶部可下拉选择任意 `RUNNING` 状态的 AI Pro 部署实例，点击「开多 / 开空」调用 `executeDeploymentSignal`，按画布预算、杠杆与止盈止损直接在交易台开仓。
+- **AI 策略直连（v2.0）**：面板顶部可下拉选择任意 `RUNNING` 状态的 AI 策略部署实例，点击「开多 / 开空」调用 `executeDeploymentSignal`，按画布预算、杠杆与止盈止损直接在交易台开仓。
 - **TP/SL 快捷百分比（v2.0）**：止盈止损区提供 `+2% / +5% / +10%` 与 `-1% / -2% / -3%` 胶囊，基于当前参考价自动回填。
 - **费率预估（v2.0）**：实时展示预估占用保证金，并按委托类型显示手续费（市价 Taker 0.05% / 限价 Maker 0.02%）。
 

@@ -7,10 +7,17 @@ import {
   Newspaper,
   RefreshCw,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
+  Star,
+  X,
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import {
+  type AiTradePreference,
+  useAiExecPrefsStore,
+} from '@/shared/ai-copilot/aiExecPrefsStore';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { cn, formatPrice } from '@/shared/lib/cn';
 import {
@@ -22,6 +29,7 @@ import { springGentle, springSnappy } from '@/shared/motion/presets';
 import { getDisplayTitle, useNewsStore } from '@/shared/news-feed/newsStore';
 import { usePaperStore } from '@/shared/paper-engine/paperStore';
 import { useSmartMoneyStore } from '@/shared/smart-money/smartMoneyStore';
+import { useWatchlistStore } from '@/shared/watchlist/watchlistStore';
 import { type AiStrategySuite, generateStrategySuite } from './aiSignalEngine';
 import { AutoTraderCard } from './AutoTraderCard';
 import { useAutoTraderStore } from './autoTraderStore';
@@ -48,10 +56,23 @@ export function AiCopilotPanel() {
   const stopAuto = useAutoTraderStore((s) => s.stop);
   const deepSeekEnabled = useDeepSeekStore((s) => s.enabled && s.apiKey.trim().length > 0);
   const deepSeekModel = useDeepSeekStore((s) => s.model);
+  const execPrefs = useAiExecPrefsStore((s) => s.prefs);
+  const updateExecPrefs = useAiExecPrefsStore((s) => s.updatePrefs);
+  const watchRecords = useWatchlistStore((s) => s.records);
+  const activeFollowSignalId = useWatchlistStore((s) => s.activeFollowSignalId);
+  const setActiveFollowSignal = useWatchlistStore((s) => s.setActiveFollowSignal);
+
+  const [showExecConfig, setShowExecConfig] = useState(false);
   const scanSeqRef = useRef(0);
   const [scanning, setScanning] = useState(false);
   const [suite, setSuite] = useState<AiStrategySuite | null>(null);
   const [selectedPlanIdx, setSelectedPlanIdx] = useState(0);
+
+  const linkedFollowSignal =
+    watchRecords.find((r) => r.id === activeFollowSignalId) ??
+    (execPrefs.followWatchlist
+      ? watchRecords.find((r) => r.symbol === activeSymbol) ?? null
+      : null);
 
   const runScan = (forceLlm = false) => {
     const mState = useMarketStore.getState();
@@ -180,26 +201,56 @@ export function AiCopilotPanel() {
       return;
     }
 
+    const useFollow = Boolean(execPrefs.followWatchlist && linkedFollowSignal);
+    const targetSymbol = useFollow && linkedFollowSignal ? linkedFollowSignal.symbol : suite.symbol;
+    const targetSide = useFollow && linkedFollowSignal ? linkedFollowSignal.side : activePlan.side;
+    const targetTicker = useMarketStore.getState().tickers[targetSymbol];
+
     const execPrice =
-      activePlan.orderType === 'LIMIT'
+      !useFollow && activePlan.orderType === 'LIMIT'
         ? activePlan.entryPrice
-        : activePlan.side === 'LONG'
-          ? (asks[0]?.price ?? ticker.lastPrice)
-          : (bids[0]?.price ?? ticker.lastPrice);
+        : targetSide === 'LONG'
+          ? (asks[0]?.price ?? targetTicker?.lastPrice ?? ticker.lastPrice)
+          : (bids[0]?.price ?? targetTicker?.lastPrice ?? ticker.lastPrice);
+
+    const customLev = Math.max(1, Math.min(20, Math.round(execPrefs.leverage)));
+    const notionalUsd =
+      execPrefs.sizingMode === 'MARGIN'
+        ? Math.max(10, execPrefs.marginUsd) * customLev
+        : Math.max(10, execPrefs.notionalUsd);
+    const customSize =
+      execPrice > 0
+        ? Math.max(0.001, Number((notionalUsd / execPrice).toFixed(4)))
+        : activePlan.size;
+
+    const prefLabel =
+      execPrefs.preference === 'CONSERVATIVE'
+        ? '稳健'
+        : execPrefs.preference === 'AGGRESSIVE'
+          ? '激进'
+          : '均衡';
 
     placeOrder({
-      symbol: suite.symbol,
-      side: activePlan.side,
-      type: activePlan.orderType,
-      size: activePlan.size,
-      leverage: activePlan.leverage,
+      symbol: targetSymbol,
+      side: targetSide,
+      type: useFollow ? 'MARKET' : activePlan.orderType,
+      size: customSize,
+      leverage: customLev,
       executionPrice: execPrice,
       takeProfit: activePlan.takeProfit,
       partialTpPrice: autoConfig.enablePartialTp ? activePlan.partialTpPrice : undefined,
       stopLoss: activePlan.stopLoss,
       source: 'AI_AGENT',
-      aiReason: `[${activePlan.label}] ${suite.newsUsed ? (suite.newsUsed.titleZh ?? suite.newsUsed.title) : suite.headline}`,
-      triggerTitle: suite.newsUsed ? (suite.newsUsed.titleZh ?? suite.newsUsed.title) : suite.headline,
+      aiReason:
+        useFollow && linkedFollowSignal
+          ? `[AI 跟进 · ${linkedFollowSignal.targetName} · ${prefLabel}] ${linkedFollowSignal.thesis}`
+          : `[${activePlan.label} · ${prefLabel}] ${suite.newsUsed ? (suite.newsUsed.titleZh ?? suite.newsUsed.title) : suite.headline}`,
+      triggerTitle:
+        useFollow && linkedFollowSignal
+          ? `AI 跟进 ${linkedFollowSignal.targetName} ${targetSide === 'LONG' ? '做多' : '做空'} ${targetSymbol}`
+          : suite.newsUsed
+            ? (suite.newsUsed.titleZh ?? suite.newsUsed.title)
+            : suite.headline,
     });
   };
 
@@ -214,7 +265,7 @@ export function AiCopilotPanel() {
           : 'border-ai/35 bg-gradient-to-b from-ai/10 via-card to-card'
       )}
     >
-      {/* 顶部栏：标题 + DeepSeek 接入按钮 + 自动托管开关 */}
+      {/* 顶部栏：标题 + DeepSeek 接入按钮 + 执行配置 + 自动托管开关 */}
       <div className="mb-2.5 flex items-center justify-between gap-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <div
@@ -233,25 +284,213 @@ export function AiCopilotPanel() {
           <DeepSeekConfigModal onSaved={() => runScan(true)} />
         </div>
 
-        <button
-          type="button"
-          onClick={() => (autoRunning ? stopAuto() : startAuto())}
-          className={cn(
-            'flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ring-1 transition-all cursor-pointer',
-            autoRunning
-              ? 'bg-buy/20 text-buy ring-buy/40'
-              : 'bg-muted text-muted-foreground ring-input hover:text-foreground'
-          )}
-        >
-          <span
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowExecConfig((v) => !v)}
+            title="自定义 AI 一键执行的交易偏好、保证金与杠杆"
             className={cn(
-              'h-1.5 w-1.5 rounded-full',
-              autoRunning ? 'bg-buy animate-ping' : 'bg-muted-foreground'
+              'flex items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium ring-1 transition-all cursor-pointer font-tabular',
+              showExecConfig
+                ? 'bg-ai/20 text-ai ring-ai/50'
+                : 'bg-secondary/80 text-foreground ring-border hover:bg-secondary'
             )}
-          />
-          {autoRunning ? '自动交易运行中' : '开启自动交易'}
-        </button>
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            <span>
+              {execPrefs.sizingMode === 'MARGIN'
+                ? `${execPrefs.marginUsd}U`
+                : `${execPrefs.notionalUsd}U`}
+              ·{execPrefs.leverage}x
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => (autoRunning ? stopAuto() : startAuto())}
+            className={cn(
+              'flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ring-1 transition-all cursor-pointer',
+              autoRunning
+                ? 'bg-buy/20 text-buy ring-buy/40'
+                : 'bg-muted text-muted-foreground ring-input hover:text-foreground'
+            )}
+          >
+            <span
+              className={cn(
+                'h-1.5 w-1.5 rounded-full',
+                autoRunning ? 'bg-buy animate-ping' : 'bg-muted-foreground'
+              )}
+            />
+            {autoRunning ? '自动交易运行中' : '开启自动交易'}
+          </button>
+        </div>
       </div>
+
+      {/* AI 一键执行个性化配置面板 */}
+      {showExecConfig && (
+        <div className="mb-2.5 space-y-2 rounded-lg border border-ai/35 bg-background/80 p-2.5 text-[11px] font-tabular">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-foreground">AI 一键执行配置（个人偏好）</span>
+            <button
+              type="button"
+              onClick={() => setShowExecConfig(false)}
+              className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* 交易偏好 */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10.5px] text-muted-foreground">交易偏好</span>
+            <div className="flex gap-1">
+              {(
+                [
+                  { id: 'CONSERVATIVE', label: '稳健', idx: 1 },
+                  { id: 'BALANCED', label: '均衡', idx: 0 },
+                  { id: 'AGGRESSIVE', label: '激进', idx: 2 },
+                ] as Array<{ id: AiTradePreference; label: string; idx: number }>
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    updateExecPrefs({ preference: item.id });
+                    if (suite && suite.plans[item.idx]) setSelectedPlanIdx(item.idx);
+                  }}
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer',
+                    execPrefs.preference === item.id
+                      ? 'bg-ai text-primary-foreground'
+                      : 'bg-secondary text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 保证金 / 开仓金额 */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => updateExecPrefs({ sizingMode: 'MARGIN' })}
+                  className={cn(
+                    'rounded px-1.5 py-0.5 text-[10px] cursor-pointer',
+                    execPrefs.sizingMode === 'MARGIN'
+                      ? 'bg-secondary text-foreground font-medium'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  按保证金 (U)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateExecPrefs({ sizingMode: 'NOTIONAL' })}
+                  className={cn(
+                    'rounded px-1.5 py-0.5 text-[10px] cursor-pointer',
+                    execPrefs.sizingMode === 'NOTIONAL'
+                      ? 'bg-secondary text-foreground font-medium'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  按开仓金额 (U)
+                </button>
+              </div>
+              <input
+                type="number"
+                min={10}
+                step={50}
+                value={execPrefs.sizingMode === 'MARGIN' ? execPrefs.marginUsd : execPrefs.notionalUsd}
+                onChange={(e) => {
+                  const val = Math.max(10, Number(e.target.value) || 10);
+                  if (execPrefs.sizingMode === 'MARGIN') updateExecPrefs({ marginUsd: val });
+                  else updateExecPrefs({ notionalUsd: val });
+                }}
+                className="w-20 rounded border border-border bg-card px-2 py-0.5 text-right text-[11px] text-foreground outline-none focus:border-ai"
+              />
+            </div>
+            <div className="flex gap-1">
+              {(execPrefs.sizingMode === 'MARGIN' ? [100, 300, 500, 1000] : [500, 1500, 3000, 5000]).map(
+                (amt) => (
+                  <button
+                    key={amt}
+                    type="button"
+                    onClick={() =>
+                      execPrefs.sizingMode === 'MARGIN'
+                        ? updateExecPrefs({ marginUsd: amt })
+                        : updateExecPrefs({ notionalUsd: amt })
+                    }
+                    className="flex-1 rounded bg-secondary/70 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground cursor-pointer"
+                  >
+                    {amt}U
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+
+          {/* 杠杆 */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10.5px] text-muted-foreground">杠杆倍数</span>
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={1}
+                max={20}
+                value={execPrefs.leverage}
+                onChange={(e) => updateExecPrefs({ leverage: Number(e.target.value) })}
+                className="w-24 accent-ai"
+              />
+              <span className="w-8 text-right font-semibold text-foreground">
+                {execPrefs.leverage}x
+              </span>
+            </div>
+          </div>
+
+          {/* 跟进我的关注 */}
+          <label className="flex items-center justify-between gap-2 pt-0.5 cursor-pointer">
+            <span className="flex items-center gap-1 text-[10.5px] text-muted-foreground">
+              <Star className="h-3 w-3 text-warning" />
+              一键执行跟进「我的关注」开仓
+            </span>
+            <input
+              type="checkbox"
+              checked={execPrefs.followWatchlist}
+              onChange={(e) => updateExecPrefs({ followWatchlist: e.target.checked })}
+              className="accent-ai"
+            />
+          </label>
+        </div>
+      )}
+
+      {/* 我的关注跟进联动提示条 */}
+      {execPrefs.followWatchlist && linkedFollowSignal && (
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[10.5px]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Star className="h-3 w-3 shrink-0 text-warning" />
+            <span className="truncate text-foreground">
+              已联动关注：<strong>{linkedFollowSignal.targetName}</strong>{' '}
+              <span className={linkedFollowSignal.side === 'LONG' ? 'text-buy' : 'text-sell'}>
+                {linkedFollowSignal.side === 'LONG' ? '开多' : '开空'} {linkedFollowSignal.symbol.replace('USDT', '')}
+              </span>
+            </span>
+          </div>
+          {activeFollowSignalId && (
+            <button
+              type="button"
+              onClick={() => setActiveFollowSignal(null)}
+              title="取消联动该条关注信号"
+              className="shrink-0 text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 左侧情报联动锚点提示条 */}
       {activeNews && (
@@ -432,7 +671,11 @@ export function AiCopilotPanel() {
                 )}
               >
                 <Zap className="h-3.5 w-3.5" />
-                <span>一键执行「{activePlan.label}」</span>
+                <span>
+                  {execPrefs.followWatchlist && linkedFollowSignal
+                    ? `一键跟进「${linkedFollowSignal.targetName}」(${execPrefs.sizingMode === 'MARGIN' ? `${execPrefs.marginUsd}U` : `${execPrefs.notionalUsd}U`}·${execPrefs.leverage}x)`
+                    : `一键执行「${activePlan.label}」(${execPrefs.sizingMode === 'MARGIN' ? `${execPrefs.marginUsd}U` : `${execPrefs.notionalUsd}U`}·${execPrefs.leverage}x)`}
+                </span>
               </motion.button>
 
               <button

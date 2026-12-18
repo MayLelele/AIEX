@@ -260,7 +260,7 @@ export function PositionsPanel() {
             {visiblePositions.length === 0 ? (
               <div className="py-8 text-center text-xs text-muted-foreground/80">
                 {positions.length === 0
-                  ? '暂无持仓 · 可在右侧点击「AI Pro 策略直连」或手动下单体验实时盈亏跳动'
+                  ? '暂无持仓 · 可在右侧点击「AI 策略直连」或手动下单体验实时盈亏跳动'
                   : '当前筛选条件下暂无持仓'}
               </div>
             ) : (
@@ -320,11 +320,11 @@ export function PositionsPanel() {
                                   <button
                                     type="button"
                                     onClick={() => setActivePage('aipro')}
-                                    title={pos.aiReason || '点击前往 AI Pro 策略管理中心'}
+                                    title={pos.aiReason || '点击前往 AI 策略管理中心'}
                                     className="inline-flex items-center gap-0.5 rounded bg-ai/20 px-1.5 py-0.5 text-[10px] font-medium text-ai hover:bg-ai/30 cursor-pointer"
                                   >
                                     <Bot className="h-2.5 w-2.5" />
-                                    {pos.strategyName ? `AI Pro · ${pos.strategyName.slice(0, 10)}` : 'AI Pro'}
+                                    {pos.strategyName ? `AI 策略 · ${pos.strategyName.slice(0, 10)}` : 'AI 策略'}
                                   </button>
                                 ) : (
                                   <span

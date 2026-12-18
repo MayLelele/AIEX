@@ -5,7 +5,6 @@ import {
   Lock,
   Plus,
   Rocket,
-  ShieldCheck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -342,10 +341,7 @@ export function DeployApprovalModal({
 
         {/* 底部按钮 */}
         <div className="flex items-center justify-between border-t border-border bg-muted/30 px-5 py-3">
-          <div className="flex items-center gap-1.5 text-[11px] text-buy">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            代码检查：{strategy.codeCheckStatus === 'PASSED' ? '已通过' : '未通过'}
-          </div>
+          <div />
           <div className="flex items-center gap-2">
             <button
               type="button"

@@ -2,17 +2,14 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
   Bot,
-  CheckCircle2,
-  Code2,
+  Check,
   Database,
-  FlaskConical,
-  Loader2,
-  MessageSquarePlus,
-  Play,
   Rocket,
-  ShieldAlert,
+  Save,
   ShieldCheck,
   Sparkles,
   Workflow,
@@ -21,14 +18,11 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useAiProStore } from '@/shared/ai-pro/aiProStore';
-import type { CanvasNodeKind, DeployMode, StrategyNode } from '@/shared/ai-pro/types';
+import type { CanvasNodeKind, StrategyNode } from '@/shared/ai-pro/types';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn, formatPrice } from '@/shared/lib/cn';
-import { DeployApprovalModal } from './DeployApprovalModal';
-import { StrategyBacktestDrawer } from './StrategyBacktestDrawer';
-
-export type CanvasTab = 'canvas' | 'code' | 'backtest';
+import type { StrategyExecutionType } from './StepCreateStrategy';
 
 function NodeIcon({ kind }: { kind: CanvasNodeKind }) {
   if (kind === 'DATA_SOURCE') return <Database className="h-4 w-4" />;
@@ -39,19 +33,17 @@ function NodeIcon({ kind }: { kind: CanvasNodeKind }) {
 }
 
 interface StrategyCanvasProps {
-  marked: boolean;
-  activeTab: CanvasTab;
-  onTabChange: (tab: CanvasTab) => void;
-  onAnnotateNode: (nodeId: string) => void;
-  onDeployedToMyStrategies: () => void;
+  executionType: StrategyExecutionType;
+  onBackToCreate: () => void;
+  onProceedToBacktest: () => void;
+  onProceedToDeploy: () => void;
 }
 
 export function StrategyCanvas({
-  marked,
-  activeTab,
-  onTabChange,
-  onAnnotateNode,
-  onDeployedToMyStrategies,
+  executionType,
+  onBackToCreate,
+  onProceedToBacktest,
+  onProceedToDeploy,
 }: StrategyCanvasProps) {
   const strategies = useAiProStore((s) => s.strategies);
   const activeStrategyId = useAiProStore((s) => s.activeStrategyId);
@@ -60,15 +52,15 @@ export function StrategyCanvas({
   const setSelectedNode = useAiProStore((s) => s.setSelectedNode);
   const updateNodeParam = useAiProStore((s) => s.updateNodeParam);
   const toggleNodeEnabled = useAiProStore((s) => s.toggleNodeEnabled);
-  const runAutomatedCodeCheck = useAiProStore((s) => s.runAutomatedCodeCheck);
+  const renameStrategy = useAiProStore((s) => s.renameStrategy);
 
   const tickers = useMarketStore((s) => s.tickers);
   const setActiveSymbol = useMarketStore((s) => s.setActiveSymbol);
   const setActivePage = useLayoutStore((s) => s.setActivePage);
 
-  const [deployMode, setDeployMode] = useState<DeployMode | null>(null);
   const [zoom, setZoom] = useState<number>(100);
   const [dryRunStep, setDryRunStep] = useState<number>(-1);
+  const [draftSaved, setDraftSaved] = useState(false);
 
   const strategy = strategies.find((s) => s.id === activeStrategyId);
 
@@ -114,116 +106,65 @@ export function StrategyCanvas({
     return null;
   }
 
-  async function handleOpenDeploy(mode: DeployMode) {
-    if (!strategy) return;
-    if (strategy.codeCheckStatus !== 'PASSED') {
-      const ok = await runAutomatedCodeCheck(strategy.id);
-      if (!ok) return;
-    }
-    setDeployMode(mode);
-  }
-
   const selectedWarning = getNodeRiskWarning(selectedNode);
 
   return (
     <section className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-card">
-      {/* 顶部工作区切换栏 */}
+      {/* 顶部画布工具栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2">
-        <div className="flex items-center gap-1 rounded-lg bg-muted p-0.5">
-          {(
-            [
-              { id: 'canvas', label: '可视化策略画布', Icon: Workflow },
-              { id: 'code', label: 'Python 代码', Icon: Code2 },
-              { id: 'backtest', label: '历史回测验证', Icon: FlaskConical },
-            ] as const
-          ).map(({ id, label, Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onTabChange(id)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                activeTab === id
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {label}
-            </button>
-          ))}
+        <div className="flex items-center gap-2">
+          <Workflow className="h-4 w-4 text-ai" />
+          <span className="text-xs font-semibold text-foreground">可视化策略画布</span>
+          <span className="rounded bg-ai/15 px-2 py-0.5 text-[10px] font-medium text-ai">
+            {executionType === 'ONE_SHOT' ? '单笔交易 · 触发一次即结束' : '连续交易 · 循环监听信号'}
+          </span>
         </div>
 
         {/* 状态徽章与画布快捷操作 */}
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          {activeTab === 'canvas' && (
-            <div className="flex items-center gap-1.5 px-1 py-0.5">
+          <div className="flex items-center gap-1.5 px-1 py-0.5">
+            <button
+              type="button"
+              onClick={() => setDryRunStep(0)}
+              disabled={dryRunStep >= 0}
+              className="inline-flex items-center gap-1 rounded-md bg-ai/15 px-2 py-0.5 font-medium text-ai ring-1 ring-ai/30 hover:bg-ai/25 disabled:opacity-60 cursor-pointer"
+              title="逐节点高亮模拟策略执行链路"
+            >
+              <Sparkles className="h-3 w-3" />
+              {dryRunStep >= 0 ? '演练中...' : '全链路演练'}
+            </button>
+            <div className="hidden items-center gap-0.5 rounded-md border border-border bg-muted px-1 py-0.5 sm:inline-flex font-tabular">
               <button
                 type="button"
-                onClick={() => setDryRunStep(0)}
-                disabled={dryRunStep >= 0}
-                className="inline-flex items-center gap-1 rounded-md bg-ai/15 px-2 py-0.5 font-medium text-ai ring-1 ring-ai/30 hover:bg-ai/25 disabled:opacity-60 cursor-pointer"
-                title="逐节点高亮模拟策略执行链路"
+                onClick={() => setZoom((z) => Math.max(85, z - 10))}
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                title="缩小画布"
               >
-                <Sparkles className="h-3 w-3" />
-                {dryRunStep >= 0 ? '演练中...' : '全链路演练'}
+                <ZoomOut className="h-3 w-3" />
               </button>
-              <div className="hidden items-center gap-0.5 rounded-md border border-border bg-muted px-1 py-0.5 sm:inline-flex font-tabular">
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(85, z - 10))}
-                  className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                  title="缩小画布"
-                >
-                  <ZoomOut className="h-3 w-3" />
-                </button>
-                <span className="px-1 text-[10px] text-muted-foreground">{zoom}%</span>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(115, z + 10))}
-                  className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                  title="放大画布"
-                >
-                  <ZoomIn className="h-3 w-3" />
-                </button>
-              </div>
+              <span className="px-1 text-[10px] text-muted-foreground">{zoom}%</span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(115, z + 10))}
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                title="放大画布"
+              >
+                <ZoomIn className="h-3 w-3" />
+              </button>
             </div>
-          )}
+          </div>
 
           {strategy.needsReapproval && (
             <span className="rounded bg-warning/15 px-2 py-0.5 font-medium text-warning ring-1 ring-warning/30">
               逻辑已变更 · 需重新审批
             </span>
           )}
-          <span
-            className={cn(
-              'inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium ring-1',
-              strategy.codeCheckStatus === 'PASSED'
-                ? 'bg-buy/10 text-buy ring-buy/30'
-                : strategy.codeCheckStatus === 'FAILED'
-                  ? 'bg-sell/10 text-sell ring-sell/30'
-                  : 'bg-muted text-muted-foreground ring-border'
-            )}
-          >
-            {strategy.codeCheckStatus === 'CHECKING' && <Loader2 className="h-3 w-3 animate-spin" />}
-            {strategy.codeCheckStatus === 'PASSED' && <CheckCircle2 className="h-3 w-3" />}
-            {strategy.codeCheckStatus === 'FAILED' && <ShieldAlert className="h-3 w-3" />}
-            代码检查：
-            {strategy.codeCheckStatus === 'PASSED'
-              ? '已通过'
-              : strategy.codeCheckStatus === 'FAILED'
-                ? '未通过'
-                : strategy.codeCheckStatus === 'CHECKING'
-                  ? '运行中...'
-                  : '待执行'}
-          </span>
         </div>
       </div>
 
       {/* 中间主体区 */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {activeTab === 'canvas' && (
-          <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px]">
+        <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px]">
             {/* 左侧：可视化节点画布 */}
             <div className="flex flex-col overflow-y-auto bg-background/50 p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
@@ -354,19 +295,6 @@ export function StrategyCanvas({
                             </div>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedNode(node.id);
-                              onAnnotateNode(node.id);
-                            }}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-muted px-2 py-1 text-[10px] text-muted-foreground opacity-80 hover:border-ai/40 hover:text-ai group-hover:opacity-100 cursor-pointer"
-                            title="用自然语言批注并让 AI 修改此模块"
-                          >
-                            <MessageSquarePlus className="h-3 w-3" />
-                            AI 批注
-                          </button>
                         </div>
 
                         {/* 关键参数胶囊预览 */}
@@ -405,30 +333,6 @@ export function StrategyCanvas({
                   );
                 })}
               </div>
-
-              {/* 代码检查输出日志 */}
-              {strategy.codeCheckLogs.length > 0 && (
-                <div className="mx-auto mt-4 w-full max-w-xl rounded-lg border border-border bg-card p-3 font-mono text-[11px]">
-                  <div className="mb-1.5 font-sans text-[11px] font-semibold text-foreground">
-                    自动化功能与风控校验日志（Automated Check）
-                  </div>
-                  <div className="space-y-1">
-                    {strategy.codeCheckLogs.map((line, i) => (
-                      <div
-                        key={i}
-                        className={cn(
-                          line.startsWith('[OK]') && 'text-buy',
-                          line.startsWith('[FAIL]') && 'text-sell',
-                          line.startsWith('[NOTE]') && 'text-warning',
-                          line.startsWith('[RUN]') && 'text-muted-foreground'
-                        )}
-                      >
-                        {line}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* 右侧：模块参数检查器 (Inspector) */}
@@ -526,97 +430,61 @@ export function StrategyCanvas({
                   </div>
                 ))}
 
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => onAnnotateNode(selectedNode.id)}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-ai/40 bg-ai/10 px-3 py-2 text-xs font-medium text-ai hover:bg-ai/15 cursor-pointer"
-                  >
-                    <MessageSquarePlus className="h-3.5 w-3.5" />
-                    在左侧对话中批注修改此模块
-                  </button>
-                </div>
               </div>
             </aside>
           </div>
-        )}
-
-        {activeTab === 'code' && (
-          <div className="flex h-full flex-col overflow-hidden p-4">
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="font-medium text-foreground">
-                自动编译的 Python 策略工作流（{strategy.version} · 只读沙盒预览）
-              </span>
-              <span className="text-[11px] text-muted-foreground">
-                所有参数修改自动同步代码，严禁调用外部提现接口
-              </span>
-            </div>
-            <pre className="flex-1 overflow-auto rounded-xl border border-border bg-background p-4 font-mono text-xs leading-relaxed text-foreground">
-              {strategy.pythonCode}
-            </pre>
-          </div>
-        )}
-
-        {activeTab === 'backtest' && <StrategyBacktestDrawer strategy={strategy} marked={marked} />}
       </div>
 
-      {/* 底部核心操作流水线 */}
-      <div className={cn("flex flex-wrap items-center justify-between gap-2 border bg-muted/30 px-3.5 py-2.5", marked ? "border-dashed border-sell" : "border-transparent border-t-border")} data-review="paper-approval">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* 底部步骤导航 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2.5">
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void runAutomatedCodeCheck(strategy.id)}
-            disabled={strategy.codeCheckStatus === 'CHECKING'}
+            onClick={onBackToCreate}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
           >
-            {strategy.codeCheckStatus === 'CHECKING' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-ai" />
-            ) : (
-              <ShieldCheck className="h-3.5 w-3.5 text-buy" />
-            )}
-            1. 自动化代码检查
+            <ArrowLeft className="h-3.5 w-3.5" />
+            上一步：创建策略
           </button>
 
           <button
             type="button"
-            onClick={() => onTabChange('backtest')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
+            onClick={() => {
+              renameStrategy(strategy.id, strategy.name);
+              setDraftSaved(true);
+              window.setTimeout(() => setDraftSaved(false), 2500);
+            }}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+              draftSaved
+                ? 'border-buy/40 bg-buy/10 text-buy'
+                : 'border-border bg-card text-foreground hover:bg-secondary'
+            )}
           >
-            <FlaskConical className="h-3.5 w-3.5 text-ai" />
-            2. 历史回测验证
+            {draftSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+            {draftSaved ? '已保存草稿（可在策略管理中心查看）' : '保存策略草稿'}
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void handleOpenDeploy('PAPER')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-secondary px-3 py-1.5 text-xs font-medium text-foreground ring-1 ring-border hover:bg-accent cursor-pointer"
-          >
-            <Play className="h-3.5 w-3.5 text-buy" />
-            3. 单独授权自动模拟
-          </button>
-          <button
-            type="button"
-            disabled
-            title="本预览未连接真实交易所"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-muted px-3.5 py-1.5 text-xs font-semibold text-muted-foreground"
+            onClick={onProceedToDeploy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
           >
             <Rocket className="h-3.5 w-3.5" />
-            实盘未接入
+            跳过回测，直接审批
+          </button>
+          <button
+            type="button"
+            onClick={onProceedToBacktest}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 cursor-pointer"
+          >
+            下一步：策略回测
+            <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
-
-      {deployMode && (
-        <DeployApprovalModal
-          strategy={strategy}
-          marked={marked}
-          initialMode={deployMode}
-          onClose={() => setDeployMode(null)}
-          onDeployed={onDeployedToMyStrategies}
-        />
-      )}
     </section>
   );
 }

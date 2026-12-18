@@ -45,12 +45,16 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
   const setActiveSymbol = useMarketStore((s) => s.setActiveSymbol);
   const setActivePage = useLayoutStore((s) => s.setActivePage);
 
+  const [activeTab, setActiveTab] = useState<'DEPLOYED' | 'DRAFTS'>('DEPLOYED');
   const [statusFilter, setStatusFilter] = useState<'ALL' | DeploymentStatus>('ALL');
   const [modeFilter, setModeFilter] = useState<'ALL' | DeployMode>('ALL');
   const [actionError, setActionError] = useState<string | null>(null);
   const [promoteStrategy, setPromoteStrategy] = useState<AiStrategy | null>(null);
 
   const activeDeployments = deployments.filter((d) => d.status !== 'DEACTIVATED');
+  const draftStrategies = strategies
+    .filter((s) => !deployments.some((d) => d.strategyId === s.id && d.status !== 'DEACTIVATED'))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
   const runningCount = deployments.filter((d) => d.status === 'RUNNING').length;
   const liveCount = activeDeployments.filter((d) => d.mode === 'LIVE').length;
   const paperCount = activeDeployments.filter((d) => d.mode === 'PAPER').length;
@@ -169,57 +173,89 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
         </div>
       </div>
 
-      {/* 筛选与批量控制栏 */}
+      {/* 主 Tab（已部署策略 / 策略草稿） + 筛选与批量控制栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-lg bg-muted p-0.5">
-            {(
-              [
-                { id: 'ALL', label: '全部状态' },
-                { id: 'RUNNING', label: '运行中' },
-                { id: 'PAUSED', label: '已暂停' },
-                { id: 'DEACTIVATED', label: '已停用' },
-              ] as const
-            ).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setStatusFilter(s.id)}
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                  statusFilter === s.id
-                    ? 'bg-card text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {s.label}
-              </button>
-            ))}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center rounded-lg bg-muted p-0.5 font-tabular">
+            <button
+              type="button"
+              onClick={() => setActiveTab('DEPLOYED')}
+              className={cn(
+                'rounded-md px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
+                activeTab === 'DEPLOYED'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              已部署策略 ({deployments.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('DRAFTS')}
+              className={cn(
+                'rounded-md px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
+                activeTab === 'DRAFTS'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              策略草稿 ({draftStrategies.length})
+            </button>
           </div>
 
-          <div className="inline-flex items-center rounded-lg bg-muted p-0.5">
-            {(
-              [
-                { id: 'ALL', label: '全部模式' },
-                { id: 'LIVE', label: '实盘 LIVE' },
-                { id: 'PAPER', label: '模拟盘 PAPER' },
-              ] as const
-            ).map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => setModeFilter(m.id)}
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                  modeFilter === m.id
-                    ? 'bg-card text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
+          {activeTab === 'DEPLOYED' && (
+            <>
+              <div className="hidden h-4 w-px bg-border sm:block" />
+              <div className="inline-flex items-center rounded-lg bg-muted p-0.5">
+                {(
+                  [
+                    { id: 'ALL', label: '全部状态' },
+                    { id: 'RUNNING', label: '运行中' },
+                    { id: 'PAUSED', label: '已暂停' },
+                    { id: 'DEACTIVATED', label: '已停用' },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setStatusFilter(s.id)}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                      statusFilter === s.id
+                        ? 'bg-card text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex items-center rounded-lg bg-muted p-0.5">
+                {(
+                  [
+                    { id: 'ALL', label: '全部模式' },
+                    { id: 'LIVE', label: '实盘 LIVE' },
+                    { id: 'PAPER', label: '模拟盘 PAPER' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setModeFilter(m.id)}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                      modeFilter === m.id
+                        ? 'bg-card text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -268,14 +304,59 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
         </div>
       )}
 
-      {filteredDeployments.length === 0 ? (
+      {activeTab === 'DRAFTS' ? (
+        draftStrategies.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border p-10 text-center">
+            <Workflow className="mb-2 h-8 w-8 text-muted-foreground/50" />
+            <p className="text-xs font-medium text-foreground">暂无未部署的策略草稿</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              可在「我的交易策略」新建策略并保存草稿。
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-border bg-card overflow-hidden">
+            <div className="divide-y divide-border/70">
+              {draftStrategies.map((draft) => (
+                <div
+                  key={draft.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-muted/20"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-semibold text-foreground">{draft.name}</span>
+                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground font-tabular">
+                        {draft.version}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground font-tabular">
+                      <span>{draft.symbol}</span>
+                      <span>·</span>
+                      <span>{draft.interval}</span>
+                      <span>·</span>
+                      <span>保存于 {new Date(draft.updatedAt).toLocaleTimeString()}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onEditStrategy(draft.id)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground hover:border-ai/50 hover:text-ai cursor-pointer"
+                  >
+                    <Workflow className="h-3.5 w-3.5 text-ai" />
+                    继续编辑画布
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )
+      ) : filteredDeployments.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border p-10 text-center">
           <ShieldAlert className="mb-2 h-8 w-8 text-muted-foreground/50" />
           <p className="text-xs font-medium text-foreground">
             {deployments.length === 0 ? '暂无已部署的 AI 策略' : '当前筛选条件下没有策略'}
           </p>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            请在「策略画布 & 对话」完成代码检查后，批准模拟盘或实盘部署。
+            请在「我的交易策略」批准模拟盘或实盘部署。
           </p>
         </div>
       ) : (

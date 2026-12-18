@@ -1,17 +1,22 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Maximize2, Minimize2, Newspaper, Users } from 'lucide-react';
+import { Calendar, Maximize2, Minimize2, Newspaper, PanelRightClose, Star, Users } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn } from '@/shared/lib/cn';
 import { useSmartMoneyStore } from '@/shared/smart-money/smartMoneyStore';
+import { useWatchlistStore } from '@/shared/watchlist/watchlistStore';
 import { EconomicCalendarSection } from './EconomicCalendarSection';
 import { HeadlineFeedSection } from './HeadlineFeedSection';
+import { MyWatchlistSection } from './MyWatchlistSection';
 import { NewsLanguageSwitch } from './NewsLanguageSwitch';
 import { SmartMoneySection } from './SmartMoneySection';
 
 export function NewsRadarPanel() {
   const fetchSmartMoney = useSmartMoneyStore((s) => s.fetchSmartMoney);
+  const setNewsCollapsed = useLayoutStore((s) => s.setNewsCollapsed);
+  const watchCount = useWatchlistStore((s) => s.targets.length);
 
-  const [activeTab, setActiveTab] = useState<'news' | 'calendar' | 'smartmoney'>('news');
+  const [activeTab, setActiveTab] = useState<'news' | 'calendar' | 'smartmoney' | 'watchlist'>('news');
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -65,6 +70,24 @@ export function NewsRadarPanel() {
               <Users className="h-3 w-3 text-ai" />
               <span>聪明钱</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('watchlist')}
+              className={cn(
+                'flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                activeTab === 'watchlist'
+                  ? 'bg-secondary text-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <Star className="h-3 w-3 text-warning" />
+              <span>我的关注</span>
+              {watchCount > 0 && (
+                <span className="rounded-full bg-warning/20 px-1 text-[9px] text-warning">
+                  {watchCount}
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="flex items-center gap-1">
@@ -77,6 +100,14 @@ export function NewsRadarPanel() {
             >
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
+            <button
+              type="button"
+              onClick={() => setNewsCollapsed(true)}
+              title="折叠资讯面板，释放行情视野"
+              className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors cursor-pointer"
+            >
+              <PanelRightClose className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
@@ -85,8 +116,10 @@ export function NewsRadarPanel() {
             <HeadlineFeedSection animated />
           ) : activeTab === 'calendar' ? (
             <EconomicCalendarSection />
-          ) : (
+          ) : activeTab === 'smartmoney' ? (
             <SmartMoneySection />
+          ) : (
+            <MyWatchlistSection />
           )}
         </div>
       </section>

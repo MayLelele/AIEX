@@ -1,4 +1,4 @@
-# AI Pro 共享状态与策略编译底座 (`src/shared/ai-pro/`)
+# AI 策略共享状态与策略编译底座 (`src/shared/ai-pro/`)
 
 ## 业务职责
 参照币安 AI Pro（Binance AI Pro）架构，统一管理 AI 策略全生命周期状态：

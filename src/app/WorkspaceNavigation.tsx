@@ -15,7 +15,7 @@ import { cn } from '@/shared/lib/cn';
 const PAGE_GROUPS = [
   [
     { page: 'terminal', label: '交易', Icon: ChartNoAxesCombined },
-    { page: 'aipro', label: 'AI Pro', Icon: Workflow },
+    { page: 'aipro', label: 'AI 策略', Icon: Workflow },
     { page: 'accounts', label: '账户风控', Icon: ShieldCheck },
   ],
   [

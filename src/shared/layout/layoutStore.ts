@@ -71,9 +71,12 @@ const DEFAULT_MODULES: ModuleVisibilityMap = {
 interface LayoutState {
   activePage: AppPage;
   modules: ModuleVisibilityMap;
+  newsCollapsed: boolean;
   setActivePage: (page: AppPage) => void;
   toggleModule: (key: WorkspaceModuleKey) => void;
   setModuleVisible: (key: WorkspaceModuleKey, visible: boolean) => void;
+  toggleNewsCollapsed: () => void;
+  setNewsCollapsed: (collapsed: boolean) => void;
   resetModules: () => void;
 }
 
@@ -98,6 +101,7 @@ export const useLayoutStore = create<LayoutState>()(
     (set, get) => ({
       activePage: getPageFromUrl(),
       modules: { ...DEFAULT_MODULES },
+      newsCollapsed: true,
 
       setActivePage: (page) => {
         if (get().activePage === page) return;
@@ -140,18 +144,30 @@ export const useLayoutStore = create<LayoutState>()(
         });
       },
 
-      resetModules: () => set({ modules: { ...DEFAULT_MODULES } }),
+      toggleNewsCollapsed: () =>
+        set((state) => ({ newsCollapsed: !state.newsCollapsed })),
+
+      setNewsCollapsed: (collapsed) => set({ newsCollapsed: collapsed }),
+
+      resetModules: () => set({ modules: { ...DEFAULT_MODULES }, newsCollapsed: true }),
     }),
     {
       name: 'ai-futures-modules-v1',
-      partialize: (state) => ({ modules: state.modules }),
-      merge: (persistedState, currentState) => ({
-        ...currentState,
-        modules: {
-          ...currentState.modules,
-          ...((persistedState as Partial<LayoutState> | undefined)?.modules ?? {}),
-        },
+      partialize: (state) => ({
+        modules: state.modules,
+        newsCollapsed: state.newsCollapsed,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as Partial<LayoutState> | undefined;
+        return {
+          ...currentState,
+          newsCollapsed: persisted?.newsCollapsed ?? currentState.newsCollapsed,
+          modules: {
+            ...currentState.modules,
+            ...(persisted?.modules ?? {}),
+          },
+        };
+      },
     }
   )
 );

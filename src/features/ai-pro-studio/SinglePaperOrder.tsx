@@ -59,7 +59,7 @@ export function SinglePaperOrder({ defaultSymbol, marked, onBack }: { defaultSym
     const res = usePaperStore.getState().placeOrder({
       symbol: review.symbol, side: review.side, type: review.type, size: review.quantity,
       leverage: review.leverage, executionPrice: price, source: 'AI_AGENT',
-      triggerTitle: 'AI Pro 单笔确认（模拟）', aiReason: '仅授权本笔订单；未创建自动策略',
+      triggerTitle: 'AI 策略单笔确认（模拟）', aiReason: '仅授权本笔订单；未创建自动策略',
     });
     if (!res.ok) { setError(res.error ?? '未提交订单，请返回修改。'); return; }
     setResult(review.type === 'LIMIT' ? '已提交 1 笔模拟限价委托。未创建自动策略。' : '已成交 1 笔模拟市价单。未创建自动策略。');

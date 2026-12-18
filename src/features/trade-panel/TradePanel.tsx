@@ -121,12 +121,12 @@ export function TradePanel() {
 
   return (
     <section className="flex shrink-0 flex-col rounded-xl border border-border bg-card p-3.5">
-      {/* AI Pro 策略快捷执行栏（无需离开交易页即可一键执行画布策略） */}
+      {/* AI 策略快捷执行栏（无需离开交易页即可一键执行画布策略） */}
       <div className="mb-2.5 rounded-lg border border-ai/25 bg-ai/5 p-2 text-[11px]">
         <div className="flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 font-medium text-ai">
             <Sparkles className="h-3.5 w-3.5 shrink-0" />
-            <span>AI Pro 策略直连 ({runningDeps.length} 运行中)</span>
+            <span>AI 策略直连 ({runningDeps.length} 运行中)</span>
           </span>
           <button
             type="button"

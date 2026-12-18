@@ -6,7 +6,7 @@ import { fetchBinanceCandles } from '@/shared/binance/publicRest';
 import { closedBars, crossAt, currentDayPnl, ema, intervalSeconds } from './paperSignal';
 
 /**
- * 执行指定 AI Pro 部署策略的开仓指令，真实写入交易台 paperStore 撮合引擎
+ * 执行指定 AI 策略部署策略的开仓指令，真实写入交易台 paperStore 撮合引擎
  */
 export function executeDeploymentSignal(
   deploymentId: string,
@@ -72,14 +72,14 @@ export function executeDeploymentSignal(
     source: 'AI_AGENT',
     deploymentId: dep.id,
     strategyName: dep.strategyName,
-    aiReason: `[AI Pro · 模拟盘] ${dep.strategyName} (${dep.strategyVersion}) · SL ${stopLoss} / TP ${takeProfit}`,
+    aiReason: `[AI 策略 · 模拟盘] ${dep.strategyName} (${dep.strategyVersion}) · SL ${stopLoss} / TP ${takeProfit}`,
     triggerTitle: paperSignalAt ? `EMA 收盘交叉 · ${new Date(paperSignalAt).toLocaleString()}` : '人工触发 · 并非策略信号',
   });
 
   if (res.ok) {
     aiState.recordDeploymentTradeOpen(
       dep.id,
-      `AI Pro 开仓成交：${dep.strategyName} ${side === 'LONG' ? '做多' : '做空'} ${size} ${dep.symbol} @ ${price}`
+      `AI 策略开仓成交：${dep.strategyName} ${side === 'LONG' ? '做多' : '做空'} ${size} ${dep.symbol} @ ${price}`
     );
   }
 
@@ -87,7 +87,7 @@ export function executeDeploymentSignal(
 }
 
 /**
- * 一键平掉指定 AI Pro 部署策略在交易台中的全部持仓与挂单
+ * 一键平掉指定 AI 策略部署策略在交易台中的全部持仓与挂单
  */
 export function closeDeploymentPositions(deploymentId: string, reason?: string): number {
   const paper = usePaperStore.getState();
@@ -104,7 +104,7 @@ export function closeDeploymentPositions(deploymentId: string, reason?: string):
     paper.closePosition(
       pos.id,
       px,
-      reason ?? `AI Pro 手动平仓 · ${dep?.strategyName ?? deploymentId}`
+      reason ?? `AI 策略手动平仓 · ${dep?.strategyName ?? deploymentId}`
     );
   });
 
@@ -113,8 +113,8 @@ export function closeDeploymentPositions(deploymentId: string, reason?: string):
 
 /**
  * 顶层常驻 Hook：
- * 1) 监听交易台 paperStore 成交记录，将 AI Pro 持仓的止盈/止损/手动平仓净盈亏实时同步回策略与子账户
- * 2) 定时巡检 RUNNING 状态的 AI Pro 策略，在无持仓且未熔断时按实时盘面自动执行开仓
+ * 1) 监听交易台 paperStore 成交记录，将 AI 策略持仓的止盈/止损/手动平仓净盈亏实时同步回策略与子账户
+ * 2) 定时巡检 RUNNING 状态的 AI 策略，在无持仓且未熔断时按实时盘面自动执行开仓
  */
 export function useAiProRunner() {
   const syncedTradeIdsRef = useRef<Set<string>>(new Set());

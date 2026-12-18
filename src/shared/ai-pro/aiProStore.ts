@@ -152,6 +152,7 @@ interface AiProState {
   setSelectedNode: (nodeId: string) => void;
   cloneFromHub: (template: HubTemplate, mode: 'CUSTOMIZE' | 'COPY') => AiStrategy;
   createStarterDraft: (kind: 'EXAMPLE' | 'CUSTOM') => AiStrategy;
+  renameStrategy: (strategyId: string, name: string) => void;
   sendPromptToStrategy: (promptText: string, targetNodeId?: string) => void;
   updateNodeParam: (
     strategyId: string,
@@ -208,7 +209,7 @@ export const useAiProStore = create<AiProState>()(
           strategyId: initialStrategies[0].id,
           role: 'assistant',
           content:
-            '欢迎来到 AIEX v2 · AI Pro 策略工作室。\n你可以用自然语言描述交易思路，或直接点击右侧策略画布节点进行参数微调与批注。任何逻辑变更都会自动生成新版本，可检查、回测，并单独授权模拟运行；本预览未连接真实下单。',
+            '欢迎来到 AIEX v2 · AI 策略工作室。\n你可以用自然语言描述交易思路，或直接点击右侧策略画布节点进行参数微调与批注。任何逻辑变更都会自动生成新版本，可检查、回测，并单独授权模拟运行；本预览未连接真实下单。',
           timestamp: Date.now() - 600_000,
         },
       ],
@@ -274,6 +275,16 @@ export const useAiProStore = create<AiProState>()(
           ],
         }));
         return created;
+      },
+
+      renameStrategy: (strategyId, name) => {
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        set((state) => ({
+          strategies: state.strategies.map((s) =>
+            s.id === strategyId ? { ...s, name: trimmed, updatedAt: Date.now() } : s
+          ),
+        }));
       },
 
       sendPromptToStrategy: (promptText, targetNodeId) => {
@@ -511,10 +522,6 @@ export const useAiProStore = create<AiProState>()(
             ok: false,
             error: `已达到同时运行策略上限（${state.guardrails.maxConcurrentStrategies} 个），请先停用现有策略`,
           };
-        }
-
-        if (strategy.codeCheckStatus !== 'PASSED') {
-          return { ok: false, error: '请先完成「自动化代码检查」并确保校验通过' };
         }
 
         if (strategy.marketType === 'USDS_M_FUTURES' && !state.permissions.allowFuturesTrading) {
@@ -940,7 +947,7 @@ export const useAiProStore = create<AiProState>()(
             ? {
                 ...m,
                 content:
-                  '欢迎来到 AIEX v2 · AI Pro 策略工作室。\n你可以用自然语言描述交易思路，或直接点击右侧策略画布节点进行参数微调与批注。任何逻辑变更都会自动生成新版本，可检查、回测，并单独授权模拟运行；本预览未连接真实下单。',
+                  '欢迎来到 AIEX v2 · AI 策略工作室。\n你可以用自然语言描述交易思路，或直接点击右侧策略画布节点进行参数微调与批注。任何逻辑变更都会自动生成新版本，可检查、回测，并单独授权模拟运行；本预览未连接真实下单。',
               }
             : m
         );

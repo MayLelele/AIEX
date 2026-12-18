@@ -1,4 +1,5 @@
 import { Fragment, Suspense, lazy, useEffect } from 'react';
+import { Newspaper, PanelRightOpen } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AiCopilotPanel } from '@/features/ai-copilot';
 import { useAutoTraderRunner } from '@/features/ai-copilot/autoTraderEngine';
@@ -37,7 +38,7 @@ const AiAccountRiskPage = lazy(() =>
 );
 
 const TOOL_PAGES = {
-  aipro: { Component: AiProStudioPage, loadingText: '正在加载 AI Pro 策略工作室...' },
+  aipro: { Component: AiProStudioPage, loadingText: '正在加载 AI 策略工作室...' },
   accounts: { Component: AiAccountRiskPage, loadingText: '正在加载 AI 资金子账户与风控中心...' },
   lab: { Component: HummingbirdLabPage, loadingText: '正在初始化 Three.js 3D 数字蜂鸟场景...' },
   brain: { Component: NeuralBrainPage, loadingText: '正在唤醒 3D AI 神经中枢...' },
@@ -52,11 +53,13 @@ export function App() {
 
   const activePage = useLayoutStore((s) => s.activePage);
   const modules = useLayoutStore((s) => s.modules);
+  const newsCollapsed = useLayoutStore((s) => s.newsCollapsed);
+  const setNewsCollapsed = useLayoutStore((s) => s.setNewsCollapsed);
   const isTradingPage = activePage === 'terminal';
   const shouldRefreshNews = modules.news || activePage === 'news';
   const tool = isTradingPage || activePage === 'news' ? null : TOOL_PAGES[activePage];
 
-  // 在应用顶层常驻运行自动交易引擎，切换「交易台 / AI Pro / AI 大脑 / 3D 蜂鸟」时不中断盯盘
+  // 在应用顶层常驻运行自动交易引擎，切换「交易台 / AI 策略 / AI 大脑 / 3D 蜂鸟」时不中断盯盘
   useAutoTraderRunner();
   useAiProRunner();
 
@@ -69,7 +72,8 @@ export function App() {
       : null,
   ].filter((p): p is NonNullable<typeof p> => p !== null);
 
-  const hasNewsSidebar = modules.news;
+  const hasNewsSidebar = modules.news && !newsCollapsed;
+  const showCollapsedNewsRail = modules.news && newsCollapsed;
   const hasTopRow = topPanels.length > 0;
   const hasPositions = modules.positions;
   const hasMainArea = hasTopRow || hasPositions;
@@ -209,17 +213,18 @@ export function App() {
       <main
         inert={!isTradingPage}
         className={cn(
-          'col-start-2 row-start-2 mx-auto flex min-h-0 w-full max-w-[1920px] flex-col p-3',
+          'col-start-2 row-start-2 mx-auto flex min-h-0 w-full max-w-[1920px] gap-2 p-3',
           !isTradingPage && 'invisible'
         )}
       >
-        <ResizablePanelGroup
-          key={outerId}
-          id={outerId}
-          orientation="horizontal"
-          defaultLayout={outerLayout.defaultLayout}
-          onLayoutChanged={outerLayout.onLayoutChanged}
-        >
+        <div className="min-h-0 min-w-0 flex-1">
+          <ResizablePanelGroup
+            key={outerId}
+            id={outerId}
+            orientation="horizontal"
+            defaultLayout={outerLayout.defaultLayout}
+            onLayoutChanged={outerLayout.onLayoutChanged}
+          >
           {/* 左侧主区：上行情区（K 线 + 盘口）+ 下持仓与历史节点区 */}
           {hasMainArea && (
             <ResizablePanel
@@ -307,7 +312,30 @@ export function App() {
               </div>
             </ResizablePanel>
           )}
-        </ResizablePanelGroup>
+          </ResizablePanelGroup>
+        </div>
+
+        {/* 资讯面板折叠态：极窄竖向展开条，不遮挡 K 线与盘口视野 */}
+        {showCollapsedNewsRail && (
+          <button
+            type="button"
+            onClick={() => setNewsCollapsed(false)}
+            title="展开快讯 / 日历 / 聪明钱面板"
+            className="group flex w-9 shrink-0 flex-col items-center justify-between rounded-xl border border-border bg-card py-3 text-muted-foreground transition-colors hover:border-buy/40 hover:bg-secondary/60 hover:text-foreground cursor-pointer"
+          >
+            <PanelRightOpen className="h-4 w-4 text-buy transition-transform group-hover:scale-110" />
+            <div className="flex flex-col items-center gap-2">
+              <Newspaper className="h-3.5 w-3.5 text-buy/80" />
+              <span
+                className="text-[11px] font-medium tracking-widest"
+                style={{ writingMode: 'vertical-rl' }}
+              >
+                快讯 · 资讯
+              </span>
+            </div>
+            <span className="h-1.5 w-1.5 rounded-full bg-buy/80" />
+          </button>
+        )}
       </main>
     </div>
   );

@@ -55,7 +55,7 @@ export function MarketHeader() {
             <div className="flex items-center gap-1.5 text-sm font-semibold tracking-tight text-foreground">
               AIEX v2
               <span className="rounded bg-ai/20 px-1.5 py-0.5 text-[10px] font-medium text-ai">
-                AI PRO
+                AI 策略
               </span>
             </div>
             <p className="hidden text-[11px] text-muted-foreground 2xl:block">AI 策略与永续合约终端</p>
@@ -104,13 +104,13 @@ export function MarketHeader() {
         </div>
       </div>
 
-      {/* 右侧：AI Pro 入口、全局熔断、虚拟资金概览与数据源状态开关 */}
+      {/* 右侧：AI 策略 入口、全局熔断、虚拟资金概览与数据源状态开关 */}
       <div className="flex min-w-0 flex-wrap items-center gap-2 font-tabular whitespace-nowrap">
-        {/* AI Pro 快捷入口胶囊（参照币安顶部 AI 入口） */}
+        {/* AI 策略 快捷入口胶囊（参照币安顶部 AI 入口） */}
         <button
           type="button"
           onClick={() => setActivePage(activePage === 'aipro' ? 'terminal' : 'aipro')}
-          title="进入 AI Pro 策略工作室（对话生成 / 策略画布 / 回测 / 实盘审批）"
+          title="进入 AI 策略工作室（对话生成 / 策略画布 / 回测 / 实盘审批）"
           className={cn(
             'flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ring-1 transition-colors cursor-pointer',
             activePage === 'aipro'
@@ -119,7 +119,7 @@ export function MarketHeader() {
           )}
         >
           <Sparkles className="h-3.5 w-3.5" />
-          <span>AI Pro</span>
+          <span>AI 策略</span>
           <span className="rounded bg-background/30 px-1 py-0.5 text-[10px]">
             {runningAiCount}/{MAX_CONCURRENT_STRATEGIES}
           </span>
@@ -153,7 +153,7 @@ export function MarketHeader() {
           ) : (
             <>
               <ShieldCheck className="h-3.5 w-3.5 text-buy" />
-              <span className="hidden xl:inline">熔断保护</span>
+              <span className="hidden xl:inline">一键熔断</span>
             </>
           )}
         </button>
