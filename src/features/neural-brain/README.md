@@ -13,3 +13,5 @@
 - `BottomDeckPanels.tsx`：下排双列监控面板：
   1. `HYPERLIQUID WHALES & EXECUTION TAPE`：Hyperliquid 顶级盈利地址实时持仓流水、多空共识深度条与 4 格霓虹 KPI 条。
   2. `RISK GUARDIAN 3D`：3D 透视 ATR 波动率漏斗与利润守护轨迹 Canvas + 风控参数 KPI 条。
+
+页面标签和神经环面的 HUD 跟随全站中英文设置。

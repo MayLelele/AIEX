@@ -1,4 +1,6 @@
 import type { SymbolCode } from '@/shared/binance/types';
+import { useLocaleStore } from '@/shared/i18n/localeStore';
+import { translate } from '@/shared/i18n/translate';
 import type { OrderSide } from '@/shared/paper-engine/paperStore';
 
 export interface TrendPoint {
@@ -12,16 +14,19 @@ export interface ReplayMilestone {
   sub: string;
   tone: 'buy' | 'sell' | 'ai';
   price: number;
+  averageEntry: number;
+  openSize: number;
+  settledPnl: number;
 }
 
 export interface ReplayDetails {
   symbol: SymbolCode;
   side: OrderSide;
-  leverage: number;
+  leverage?: number;
   entryPrice: number;
   endPrice: number;
-  totalSize: number;
   realizedPnl: number;
+  hasRecordedSettlement: boolean;
   durationText: string;
   triggerText: string;
   milestones: ReplayMilestone[];
@@ -34,7 +39,8 @@ export interface ReplayScene extends ReplayDetails {
 
 export const CANVAS_W = 960;
 export const CANVAS_H = 540;
-export const REPLAY_DURATION_MS = 7500;
+export const REPLAY_DURATION_MS = 10000;
+export const REPLAY_TRACE_END = 0.9;
 export const EXPORT_WIDTH = 1920;
 
 export function createReplayRenderer(canvas: HTMLCanvasElement, scene: ReplayScene) {
@@ -52,7 +58,7 @@ export function createReplayRenderer(canvas: HTMLCanvasElement, scene: ReplaySce
     ai: style.getPropertyValue('--ai').trim(),
   };
 
-  const { points, entryPrice, endPrice, symbol, side, totalSize, realizedPnl, milestones } = scene;
+  const { points, entryPrice, endPrice, symbol, side, realizedPnl, milestones } = scene;
   const prices = [...points.map((point) => point.p), ...milestones.map((event) => event.price), entryPrice, endPrice];
   const min = Math.min(...prices);
   const max = Math.max(...prices);
@@ -62,8 +68,8 @@ export function createReplayRenderer(canvas: HTMLCanvasElement, scene: ReplaySce
 
   const left = 86;
   const right = CANVAS_W - 36;
-  const top = 126;
-  const bottom = CANVAS_H - 73;
+  const top = 117;
+  const bottom = CANVAS_H - 89;
   const chartWidth = right - left;
   const chartHeight = bottom - top;
   const xOf = (progress: number) => left + progress * chartWidth;
@@ -74,8 +80,8 @@ export function createReplayRenderer(canvas: HTMLCanvasElement, scene: ReplaySce
   const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
   const sans = '-apple-system, BlinkMacSystemFont, sans-serif';
   const mono = 'ui-monospace, monospace';
-  const title = `${symbol} · ${side === 'LONG' ? '做多' : '做空'} ${scene.leverage}x`;
-  const source = scene.fromMarket ? 'Binance 走势' : '开平仓价格估算走势';
+  const directionLabel = side === 'LONG' ? '做多' : '做空';
+  const source = scene.fromMarket ? 'Binance 走势' : '成交价之间的估算走势';
   const direction = side === 'LONG' ? 1 : -1;
 
   const grid = new Path2D();
@@ -85,10 +91,6 @@ export function createReplayRenderer(canvas: HTMLCanvasElement, scene: ReplaySce
     grid.lineTo(right, y);
     return { y, label: priceFormat.format(high - ((high - low) * i) / 4) };
   });
-  const entryGuide = new Path2D();
-  entryGuide.moveTo(left, yOf(entryPrice));
-  entryGuide.lineTo(right, yOf(entryPrice));
-
   const trend = new Path2D();
   trend.moveTo(left, yOf(points[0].p));
   for (let i = 1; i < points.length; i++) {
@@ -102,80 +104,138 @@ export function createReplayRenderer(canvas: HTMLCanvasElement, scene: ReplaySce
   const annotations = milestones.map((event) => {
     const x = xOf(event.progress);
     const y = yOf(event.price);
-    const boxX = Math.max(left, Math.min(x - 82, right - 164));
-    const boxY = y - 54;
-    const box = new Path2D();
-    box.roundRect(boxX, boxY, 164, 42, 6);
-    return { ...event, x, y, boxX, boxY, box };
+    return { ...event, x, y };
   });
 
+  const backdrop = document.createElement('canvas');
+  const background = backdrop.getContext('2d', { alpha: false });
+  if (!background) return null;
+
+  const fills = new Map([palette.buy, palette.sell].map((color) => {
+    const fill = ctx.createLinearGradient(0, top, 0, bottom);
+    fill.addColorStop(0, `color-mix(in srgb, ${color} 24%, transparent)`);
+    fill.addColorStop(1, `color-mix(in srgb, ${color} 2%, transparent)`);
+    return [color, fill] as const;
+  }));
+
+  let backdropReady = false;
+  const drawBackdrop = () => {
+    backdropReady = true;
+    backdrop.width = canvas.width;
+    backdrop.height = canvas.height;
+    background.setTransform(canvas.width / CANVAS_W, 0, 0, canvas.height / CANVAS_H, 0, 0);
+    const layer = background;
+    layer.fillStyle = palette.background;
+    layer.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    layer.fillStyle = palette.card;
+    layer.fillRect(left, top, chartWidth, chartHeight);
+    layer.textAlign = 'right';
+    layer.font = `12px ${mono}`;
+    layer.fillStyle = palette.muted;
+    for (const tick of axis) layer.fillText(tick.label, left - 10, tick.y + 4, left - 14);
+    layer.globalAlpha = 0.2;
+    layer.strokeStyle = palette.muted;
+    layer.stroke(grid);
+    layer.stroke(trend);
+    layer.globalAlpha = 1;
+    layer.textAlign = 'center';
+    for (let tick = 0; tick <= 4; tick++) {
+      const index = Math.round((points.length - 1) * tick / 4);
+      layer.fillText(clockFormat.format(points[index].t), xOf(tick / 4), bottom + 21);
+    }
+  };
+
+  let locale = useLocaleStore.getState().locale;
+  const localizedLabels = () => ({
+    title: `${symbol} · ${translate(directionLabel, locale)}${scene.leverage ? ` ${scene.leverage}×` : ''}`,
+    source: translate(source, locale),
+    trigger: translate(scene.triggerText, locale),
+    current: translate('当前', locale),
+    average: translate('开仓均价', locale),
+    result: translate('回放盈亏（估算）', locale),
+    settlement: translate('已实现盈亏', locale),
+    annotations: annotations.map((event) => ({
+      ...event,
+      label: translate(event.label, locale),
+      sub: translate(event.sub, locale),
+    })),
+  });
+  let labels = localizedLabels();
+
   return (elapsedMs: number) => {
+    const currentLocale = useLocaleStore.getState().locale;
+    if (currentLocale !== locale) {
+      locale = currentLocale;
+      labels = localizedLabels();
+    }
+
     const progress = Math.max(0, Math.min(1, elapsedMs / REPLAY_DURATION_MS));
-    const lineProgress = Math.min(1, progress / 0.84);
+    const lineProgress = Math.min(1, progress / REPLAY_TRACE_END);
     const index = lineProgress * (points.length - 1);
     const previous = points[Math.floor(index)];
     const next = points[Math.ceil(index)];
     const fraction = index % 1;
     const price = previous.p + (next.p - previous.p) * fraction;
     const time = previous.t + (next.t - previous.t) * fraction;
-    const pnl = progress >= 0.86 ? realizedPnl : (price - entryPrice) * totalSize * direction;
+    let active = labels.annotations[0];
+    for (const event of labels.annotations) {
+      if (lineProgress < event.progress) break;
+      active = event;
+    }
+    const pnl = lineProgress === 1 ? realizedPnl : active.settledPnl + (price - active.averageEntry) * active.openSize * direction;
     const accent = pnl >= 0 ? palette.buy : palette.sell;
     const x = xOf(lineProgress);
     const y = yOf(price);
 
+    if (backdrop.width !== canvas.width || backdrop.height !== canvas.height || !backdropReady) drawBackdrop();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(backdrop, 0, 0);
     ctx.setTransform(canvas.width / CANVAS_W, 0, 0, canvas.height / CANVAS_H, 0, 0);
-    ctx.fillStyle = palette.background;
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-    ctx.textAlign = 'right';
-    ctx.font = `12px ${mono}`;
-    ctx.fillStyle = palette.muted;
-    for (const tick of axis) ctx.fillText(tick.label, left - 10, tick.y + 4, left - 14);
-    ctx.textAlign = 'left';
 
     ctx.save();
     ctx.lineWidth = 1;
-    ctx.strokeStyle = palette.muted;
-    ctx.globalAlpha = 0.2;
-    ctx.stroke(grid);
     ctx.globalAlpha = 0.55;
     ctx.strokeStyle = palette.ai;
     ctx.setLineDash([5, 5]);
-    ctx.stroke(entryGuide);
+    ctx.beginPath();
+    ctx.moveTo(left, yOf(active.averageEntry));
+    ctx.lineTo(right, yOf(active.averageEntry));
+    ctx.stroke();
     ctx.restore();
 
     ctx.save();
     ctx.beginPath();
     ctx.rect(left - 2, top, x - left + 2, chartHeight + 2);
     ctx.clip();
-    ctx.fillStyle = accent;
-    ctx.globalAlpha = 0.10;
+    ctx.fillStyle = fills.get(accent) ?? accent;
     ctx.fill(area);
-    ctx.globalAlpha = 1;
     ctx.strokeStyle = accent;
     ctx.lineWidth = 2.5;
     ctx.lineJoin = 'round';
     ctx.stroke(trend);
     ctx.restore();
 
-    for (const event of annotations) {
+    for (const event of labels.annotations) {
       if (lineProgress < event.progress) continue;
       const color = palette[event.tone];
       ctx.beginPath();
       ctx.arc(event.x, event.y, 4, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
-      ctx.fillStyle = palette.card;
-      ctx.fill(event.box);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      ctx.stroke(event.box);
-      ctx.fillStyle = color;
-      ctx.font = `600 13px ${sans}`;
-      ctx.fillText(event.label, event.boxX + 10, event.boxY + 16, 144);
-      ctx.fillStyle = palette.foreground;
-      ctx.font = `12px ${mono}`;
-      ctx.fillText(event.sub, event.boxX + 10, event.boxY + 33, 144);
     }
+
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.36;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, bottom);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, 8 + (elapsedMs % 1000) / 125, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
 
     ctx.beginPath();
     ctx.arc(x, y, 5, 0, Math.PI * 2);
@@ -187,45 +247,52 @@ export function createReplayRenderer(canvas: HTMLCanvasElement, scene: ReplaySce
 
     ctx.fillStyle = palette.foreground;
     ctx.font = `700 24px ${sans}`;
-    ctx.fillText(title, left, 45);
+    ctx.fillText(labels.title, left, 45);
     ctx.fillStyle = palette.muted;
     ctx.font = `14px ${sans}`;
-    ctx.fillText(scene.triggerText, left, 74, 475);
+    ctx.fillText(labels.trigger, left, 72, 420);
+    ctx.fillText(`${labels.average} ${priceFormat.format(active.averageEntry)}`, left, 95, 420);
+    ctx.textAlign = 'right';
+    ctx.fillText(lineProgress === 1 && scene.hasRecordedSettlement ? labels.settlement : labels.result, right, 24);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = accent;
     ctx.font = `700 32px ${mono}`;
-    ctx.fillText(`${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} USDT`, right, 46, 340);
+    ctx.fillText(`${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} USDT`, right, 57, 340);
     ctx.fillStyle = palette.foreground;
     ctx.font = `13px ${mono}`;
-    ctx.fillText(`当前 ${priceFormat.format(price)} USDT · 历时 ${scene.durationText}`, right, 74, 320);
+    ctx.fillText(`${labels.current} ${priceFormat.format(price)} USDT · ${clockFormat.format(time)}`, right, 81, 360);
     ctx.textAlign = 'left';
 
+    ctx.fillStyle = palette.card;
+    ctx.fillRect(left, CANVAS_H - 54, chartWidth, 42);
+    ctx.fillStyle = palette[active.tone];
+    ctx.fillRect(left, CANVAS_H - 54, 3, 42);
+    ctx.font = `600 14px ${sans}`;
+    ctx.fillText(active.label, left + 14, CANVAS_H - 29, 240);
+    ctx.fillStyle = palette.foreground;
+    ctx.font = `13px ${mono}`;
+    ctx.fillText(active.sub, left + 266, CANVAS_H - 29, 255);
+    ctx.textAlign = 'right';
     ctx.fillStyle = palette.muted;
-    ctx.globalAlpha = 0.25;
-    ctx.fillRect(left, CANVAS_H - 44, chartWidth, 3);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = accent;
-    ctx.fillRect(left, CANVAS_H - 44, chartWidth * lineProgress, 3);
-    ctx.fillStyle = palette.muted;
-    ctx.font = `12px ${mono}`;
-    ctx.fillText(`${clockFormat.format(time)} · ${source}`, left, CANVAS_H - 20);
+    ctx.fillText(labels.source, right - 12, CANVAS_H - 29, 240);
+    ctx.textAlign = 'left';
   };
 }
 
-export function playReplay(draw: (elapsed: number) => void, onFinished?: () => void) {
+export function playReplay(draw: (elapsed: number) => void, onFinished?: () => void, offset = 0) {
   let frameId = 0;
   let startAt: number | undefined;
 
   const render = (now: number) => {
     startAt ??= now;
-    const elapsed = Math.min(REPLAY_DURATION_MS, now - startAt);
+    const elapsed = Math.min(REPLAY_DURATION_MS, offset + now - startAt);
     draw(elapsed);
     if (elapsed < REPLAY_DURATION_MS) frameId = requestAnimationFrame(render);
     else onFinished?.();
   };
 
-  draw(0);
+  draw(offset);
   frameId = requestAnimationFrame(render);
   return () => cancelAnimationFrame(frameId);
 }

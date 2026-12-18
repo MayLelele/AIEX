@@ -5,6 +5,12 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  optimizeDeps: {
+    // 提前扫描延迟打开的菜单、弹窗和表单，避免首次交互时重新预打包 React。
+    entries: ['index.html', 'src/components/liquid-glass/**/*.{ts,tsx}'],
+    // 应用与 JSX 运行时使用同一个语言 Store，避免开发环境预打包出第二个实例。
+    exclude: ['@/shared/i18n/jsx-runtime', '@/shared/i18n/jsx-dev-runtime'],
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
@@ -13,11 +19,42 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // 币安 U 本位合约公开 REST 接口
+      // 币安现货与 U 本位合约分别使用独立的公开行情接口
+      '/binance-spot': {
+        target: 'https://data-api.binance.vision',
+        changeOrigin: true,
+        rewrite: (url) => url.replace(/^\/binance-spot/, ''),
+      },
       '/binance-fapi': {
         target: 'https://fapi.binance.com',
         changeOrigin: true,
         rewrite: (p) => p.replace(/^\/binance-fapi/, ''),
+      },
+      '/proxy-fred-series': {
+        target: 'https://fred.stlouisfed.org',
+        changeOrigin: true,
+        rewrite: (url) => '/graph/fredgraph.csv' + new URL(url, 'http://localhost').search,
+      },
+      '/proxy-macro-futures': {
+        target: 'https://query2.finance.yahoo.com',
+        changeOrigin: true,
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        rewrite: (url) => url.replace(/^\/proxy-macro-futures/, '/v8/finance/chart'),
+      },
+      '/proxy-stablecoins-history': {
+        target: 'https://stablecoins.llama.fi',
+        changeOrigin: true,
+        rewrite: () => '/stablecoincharts/all',
+      },
+      '/proxy-etf-series': {
+        target: 'https://www.tftc.io',
+        changeOrigin: true,
+        rewrite: () => '/bitcoin-etf-flows/data.json',
+      },
+      '/proxy-bitcoin-etf': {
+        target: 'https://www.tftc.io',
+        changeOrigin: true,
+        rewrite: () => '/bitcoin-etf-flows/latest.json',
       },
       // 真实中文加密快讯 RSS (PANews)
       '/proxy-panews': {

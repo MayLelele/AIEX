@@ -1,0 +1,60 @@
+/* Independent research workspace. Keep all palette overrides local. */
+.research {
+  color-scheme: light;
+  --background: oklch(97.8% 0.005 265);
+  --card: oklch(100% 0 0);
+  --popover: var(--card);
+  --foreground: oklch(24% 0.033 264);
+  --muted-foreground: oklch(49% 0.028 264);
+  --muted: oklch(96.5% 0.007 265);
+  --border: oklch(91% 0.012 265);
+  --secondary: oklch(94% 0.025 260);
+  --ai: oklch(52% 0.205 260);
+  --ai-foreground: var(--card);
+  --accent: oklch(56% 0.175 310);
+  --ring: var(--ai);
+  --buy: oklch(48% 0.115 168);
+  --sell: oklch(54% 0.192 22);
+  --warning: oklch(56% 0.145 65);
+  font-family:
+    Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    sans-serif;
+}
+.research :is(button, select):enabled {
+  cursor: pointer;
+}
+.research :is(button, select):disabled {
+  opacity: 0.5;
+}
+.research :is(button, input, select):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.research .surface {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 2px 4px color-mix(in oklch, var(--foreground) 3%, transparent);
+  min-width: 0;
+}
+.research .small-label {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+.research .section-title {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+.research dialog {
+  color: var(--foreground);
+  background: var(--card);
+}
+.research dialog::backdrop {
+  background: color-mix(in oklch, var(--foreground) 34%, transparent);
+  backdrop-filter: blur(3px);
+}

@@ -1,34 +1,12 @@
+import { fetchBinanceCandles } from '@/shared/binance/publicRest';
 import type { CandleBar, SymbolCode } from '@/shared/binance/types';
 import type { NewsItem } from '@/shared/news-feed/newsStore';
 
+import { useMarketStore } from '@/shared/binance/marketStore';
 const TRACKED_SYMBOLS: SymbolCode[] = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
 
 async function fetchBinance15mKlines(symbol: SymbolCode): Promise<CandleBar[]> {
-  const path = `/fapi/v1/klines?symbol=${symbol}&interval=15m&limit=100`;
-  let raw: Array<Array<string | number>> | null = null;
-  try {
-    const res = await fetch(`https://fapi.binance.com${path}`, {
-      signal: AbortSignal.timeout(6000),
-    });
-    if (res.ok) raw = (await res.json()) as Array<Array<string | number>>;
-  } catch {
-    // fallback to proxy
-  }
-  if (!raw) {
-    const proxy = await fetch(`/binance-fapi${path}`, {
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!proxy.ok) return [];
-    raw = (await proxy.json()) as Array<Array<string | number>>;
-  }
-  return raw.map((r) => ({
-    time: Math.floor(Number(r[0]) / 1000),
-    open: parseFloat(String(r[1])),
-    high: parseFloat(String(r[2])),
-    low: parseFloat(String(r[3])),
-    close: parseFloat(String(r[4])),
-    volume: parseFloat(String(r[5])),
-  }));
+  return fetchBinanceCandles(symbol, '15m', 100);
 }
 
 function calcEmaLast(values: number[], period: number): number {
@@ -84,14 +62,14 @@ export interface TechSignalResult {
 }
 
 /**
- * 扫描 BTC/ETH/SOL 币安 15m 实时 K 线与多指标（EMA20/50/100、RSI14、布林带、ATR、量比），
+ * 扫描 当前合约及 BTC/ETH/SOL 币安 15m 实时 K 线与多指标（EMA20/50/100、RSI14、布林带、ATR、量比），
  * 仅在刚收盘的 K 线上识别高胜率结构（杜绝未收盘闪烁），再交给 DeepSeek 做最终拍板。
  */
 export async function scanTechnicalSignals(): Promise<TechSignalResult[]> {
   const results: TechSignalResult[] = [];
 
   const settled = await Promise.allSettled(
-    TRACKED_SYMBOLS.map(async (symbol) => {
+    [...new Set([...TRACKED_SYMBOLS, useMarketStore.getState().activeSymbol])].map(async (symbol) => {
       const all = await fetchBinance15mKlines(symbol);
       // 取倒数第 2 根（刚收盘确认的 15m K 线），避免盘中假闪烁
       if (all.length < 60) return null;

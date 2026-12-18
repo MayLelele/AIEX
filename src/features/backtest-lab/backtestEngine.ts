@@ -1,63 +1,46 @@
 import type { CandleBar, SymbolCode } from '@/shared/binance/types';
-import type { HistoricalFundingPoint } from './binanceHistory';
+import { WARMUP, type HistoricalFundingPoint } from './binanceHistory.ts';
 
 export type StrategyId =
-  | 'trend_trailing'
-  | 'multi_factor_consensus'
-  | 'funding_squeeze'
-  | 'trend_breakout'
-  | 'bollinger_reversion';
+  'trend_trailing' | 'multi_factor_consensus' | 'funding_squeeze' | 'trend_breakout' | 'bollinger_reversion';
 
 export interface StrategyMeta {
   id: StrategyId;
   name: string;
-  style: string;
-  targetProfile: string;
   description: string;
 }
 
 export const BACKTEST_STRATEGIES: StrategyMeta[] = [
   {
-    id: 'trend_trailing',
-    name: '顺大势回踩 + 移动追踪止盈',
-    style: '趋势吃大波段',
-    targetProfile: '不设死止盈上限，靠 ATR 追踪止盈吃满大单边',
-    description:
-      '顺 EMA50/200 大趋势方向，等价格回踩 EMA20 企稳收阳/收阴时低吸，不提前封顶止盈，用动态追踪止损把大趋势吃到尾。',
+    id: 'multi_factor_consensus',
+    name: '多因子共振',
+    description: '结合 EMA 趋势、RSI 动量、成交量与资金费率，四项条件同时满足时入场。',
   },
   {
-    id: 'multi_factor_consensus',
-    name: '多因子共振严选（克制型）',
-    style: '低频高胜率',
-    targetProfile: '95% 时间空仓，仅 4 因子同向共振时出手',
-    description:
-      '要求大周期 EMA 趋势 + RSI 动量区间 + 成交量放大 + 资金费率不拥挤四重同向确认才开单，用极致过滤砍掉震荡假信号。',
+    id: 'trend_trailing',
+    name: '趋势回踩',
+    description: '顺 EMA 趋势等待回踩，按 ATR 移动止损，不设固定止盈。',
   },
   {
     id: 'funding_squeeze',
-    name: '极端资金费率逆向均值回归',
-    style: '高胜率逆向',
-    targetProfile: '吃拥挤杠杆清算后的均值回归',
-    description:
-      '当资金费率极端偏高/偏低、RSI 进入超买/超卖区且出现反转 K 线时，逆向博弈过度杠杆回吐，天然偏高胜率。',
+    name: '资金费率反转',
+    description: '资金费率或 RSI 达到极值后，等待动量和反转 K 线确认。',
   },
   {
     id: 'trend_breakout',
-    name: 'EMA200 + 唐奇安放量突破',
-    style: '高盈亏比趋势',
-    targetProfile: '胜率 ~45%，靠 2.2R+ 大趋势拉高期望',
-    description:
-      '只在价格位于 EMA200 同侧且放量突破 20 周期高低点时顺势追击，小止损博大单边行情。',
+    name: '唐奇安突破',
+    description: '沿 EMA200 方向，放量突破前 20 根 K 线高点或低点时入场。',
   },
   {
     id: 'bollinger_reversion',
-    name: '布林带 2.2σ 极值回归',
-    style: '高胜率震荡',
-    targetProfile: '击穿极值带后博弈回归均线',
-    description:
-      '价格跌破 2.2 倍标准差布林下轨且 RSI < 30（或上轨 > 70）时反向低吸高抛，目标回归中轨或设定 R 倍数。',
+    name: '布林带回归',
+    description: '价格越过 2.2 倍标准差轨道，结合 RSI 和反转 K 线入场。',
   },
 ];
+
+export function needsFunding(id: StrategyId) {
+  return id === 'multi_factor_consensus' || id === 'funding_squeeze';
+}
 
 export interface BacktestConfig {
   strategyId: StrategyId;
@@ -102,6 +85,7 @@ export interface BacktestTrade {
   exitReason: 'TP' | 'SL' | 'BREAKEVEN' | 'TRAIL' | 'END';
   grossPnl: number;
   feePaid: number;
+  fundingPaid: number;
   netPnl: number;
   rMultiple: number;
   equityAfter: number;
@@ -138,6 +122,7 @@ export interface BacktestSummary {
   maxDrawdownPct: number;
   sharpeRatio: number;
   totalFeesUsd: number;
+  totalFundingUsd: number;
   longCount: number;
   longWinRatePct: number;
   shortCount: number;
@@ -193,11 +178,7 @@ function calcAtr(candles: CandleBar[], period = 14): number[] {
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
     const prevClose = i > 0 ? candles[i - 1].close : c.open;
-    const tr = Math.max(
-      c.high - c.low,
-      Math.abs(c.high - prevClose),
-      Math.abs(c.low - prevClose)
-    );
+    const tr = Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose));
     if (i < period) {
       sumTr += tr;
       if (i === period - 1) {
@@ -234,10 +215,7 @@ function calcBollinger(closes: number[], period = 20, mult = 2.2) {
   return { mid, upper, lower };
 }
 
-function findLatestFunding(
-  fundingRates: HistoricalFundingPoint[],
-  barTimeMs: number
-): number {
+function findLatestFunding(fundingRates: HistoricalFundingPoint[], barTimeMs: number): number {
   if (fundingRates.length === 0) return 0;
   let lo = 0;
   let hi = fundingRates.length - 1;
@@ -263,8 +241,13 @@ export function runBacktest(
   symbol: SymbolCode,
   candles: CandleBar[],
   fundingRates: HistoricalFundingPoint[],
-  cfg: BacktestConfig
+  cfg: BacktestConfig,
+  startIdx = WARMUP
 ): BacktestSummary {
+  if (candles.length <= startIdx || startIdx < WARMUP) throw new Error('指标预热数据不足');
+  if (needsFunding(cfg.strategyId) && !fundingRates.length)
+    throw new Error('资金费率数据不完整，请重试或选择唐奇安突破');
+  const step = candles[1].time - candles[0].time;
   const closes = candles.map((c) => c.close);
   const volumes = candles.map((c) => c.volume);
   const ema20 = calcEma(closes, 20);
@@ -299,6 +282,8 @@ export function runBacktest(
     partialTriggered: boolean;
     realizedPartialPnl: number;
     entryFee: number;
+    partialFee: number;
+    fundingPaid: number;
     signalNote: string;
   }
 
@@ -307,13 +292,25 @@ export function runBacktest(
   const trades: BacktestTrade[] = [];
   const equityCurve: EquityPoint[] = [];
 
-  const firstPrice = candles[0]?.close || 1;
-  const startIdx = Math.min(candles.length - 2, 60);
-
-  for (let i = startIdx; i < candles.length; i++) {
+  const firstPrice = candles[startIdx].open;
+  equityCurve.push({ time: candles[startIdx].time, equity, benchmarkEquity: equity, drawdownPct: 0 });
+  let fundingIndex = 0;
+  let totalFundingUsd = 0;
+  for (let i = startIdx - 1; i < candles.length; i++) {
     const bar = candles[i];
+    const closeTime = bar.time + step;
 
-    // 1. 若有持仓，用当前 K 线 high/low 严格撮合止损、1R 落袋与止盈
+    // 结算时刻对齐到秒，先结算跨越费率时点的旧仓，再撮合本根价格。
+    while (fundingIndex < fundingRates.length && fundingRates[fundingIndex].fundingTime < closeTime * 1000) {
+      const rate = fundingRates[fundingIndex++];
+      if (pos && Math.floor(rate.fundingTime / 1000) > pos.entryTime) {
+        const cost =
+          (pos.side === 'LONG' ? 1 : -1) * pos.remainSize * (rate.markPrice ?? bar.open) * rate.fundingRate;
+        equity -= cost;
+        pos.fundingPaid += cost;
+        totalFundingUsd += cost;
+      }
+    }
     if (pos) {
       let exitPrice: number | null = null;
       let exitReason: BacktestTrade['exitReason'] | null = null;
@@ -321,12 +318,13 @@ export function runBacktest(
       if (pos.side === 'LONG') {
         // 保守优先检查止损
         if (bar.low <= pos.stopLoss) {
-          exitPrice = pos.stopLoss * (1 - slipRate);
-          exitReason = pos.useTrailing && pos.stopLoss > pos.entryPrice
-            ? 'TRAIL'
-            : pos.partialTriggered
-              ? 'BREAKEVEN'
-              : 'SL';
+          exitPrice = Math.min(bar.open, pos.stopLoss) * (1 - slipRate);
+          exitReason =
+            pos.useTrailing && pos.stopLoss > pos.entryPrice
+              ? 'TRAIL'
+              : pos.partialTriggered
+                ? 'BREAKEVEN'
+                : 'SL';
         } else {
           // 移动追踪止盈模式：不设死止盈上限，新高不断抬高追踪止损线
           if (pos.useTrailing) {
@@ -345,6 +343,7 @@ export function runBacktest(
               const partialFee = half * partialExit * feeRate;
               const gross = (partialExit - pos.entryPrice) * half;
               pos.realizedPartialPnl += gross - partialFee;
+              pos.partialFee += partialFee;
               totalFeesUsd += partialFee;
               equity += gross - partialFee;
               pos.remainSize -= half;
@@ -361,12 +360,13 @@ export function runBacktest(
       } else {
         // SHORT
         if (bar.high >= pos.stopLoss) {
-          exitPrice = pos.stopLoss * (1 + slipRate);
-          exitReason = pos.useTrailing && pos.stopLoss < pos.entryPrice
-            ? 'TRAIL'
-            : pos.partialTriggered
-              ? 'BREAKEVEN'
-              : 'SL';
+          exitPrice = Math.max(bar.open, pos.stopLoss) * (1 + slipRate);
+          exitReason =
+            pos.useTrailing && pos.stopLoss < pos.entryPrice
+              ? 'TRAIL'
+              : pos.partialTriggered
+                ? 'BREAKEVEN'
+                : 'SL';
         } else {
           if (pos.useTrailing) {
             if (bar.low < pos.peakPrice) {
@@ -383,6 +383,7 @@ export function runBacktest(
               const partialFee = half * partialExit * feeRate;
               const gross = (pos.entryPrice - partialExit) * half;
               pos.realizedPartialPnl += gross - partialFee;
+              pos.partialFee += partialFee;
               totalFeesUsd += partialFee;
               equity += gross - partialFee;
               pos.remainSize -= half;
@@ -399,7 +400,7 @@ export function runBacktest(
 
       // 最后一根 K 线强制平仓结算
       if (!exitReason && i === candles.length - 1) {
-        exitPrice = bar.close;
+        exitPrice = bar.close * (pos.side === 'LONG' ? 1 - slipRate : 1 + slipRate);
         exitReason = 'END';
       }
 
@@ -412,15 +413,15 @@ export function runBacktest(
         totalFeesUsd += exitFee;
         equity += remainGross - exitFee;
 
-        const totalNet = pos.realizedPartialPnl + remainGross - exitFee - pos.entryFee;
-        const totalFeeForTrade = pos.entryFee + exitFee;
+        const totalNet = pos.realizedPartialPnl + remainGross - exitFee - pos.entryFee - pos.fundingPaid;
+        const totalFeeForTrade = pos.entryFee + pos.partialFee + exitFee;
         const rMultiple = pos.riskUsd > 0 ? totalNet / pos.riskUsd : 0;
 
         trades.push({
           id: trades.length + 1,
           side: pos.side,
           entryTime: pos.entryTime,
-          exitTime: bar.time,
+          exitTime: closeTime,
           entryPrice: pos.entryPrice,
           exitPrice,
           size: pos.initialSize,
@@ -429,7 +430,8 @@ export function runBacktest(
           takeProfit: pos.takeProfit,
           partialTriggered: pos.partialTriggered,
           exitReason,
-          grossPnl: totalNet + totalFeeForTrade,
+          grossPnl: totalNet + totalFeeForTrade + pos.fundingPaid,
+          fundingPaid: pos.fundingPaid,
           feePaid: totalFeeForTrade,
           netPnl: totalNet,
           rMultiple,
@@ -442,16 +444,37 @@ export function runBacktest(
       }
     }
 
+    if (i >= startIdx) {
+      // 必须在下一根开仓扣费之前记录本根收盘权益。
+      const markEquity = pos
+        ? equity +
+          (pos.side === 'LONG'
+            ? (bar.close - pos.entryPrice) * pos.remainSize
+            : (pos.entryPrice - bar.close) * pos.remainSize)
+        : equity;
+
+      if (markEquity > peakEquity) peakEquity = markEquity;
+      const ddPct = peakEquity > 0 ? ((peakEquity - markEquity) / peakEquity) * 100 : 0;
+      if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+      equityCurve.push({
+        time: closeTime,
+        equity: markEquity,
+        benchmarkEquity: cfg.initialCapital * (bar.close / firstPrice),
+        drawdownPct: ddPct,
+      });
+    }
+
     // 2. 若无持仓且过了冷却期，且还有下一根 K 线可执行（杜绝未来函数）
-    if (!pos && i >= cooldownUntilIdx && i < candles.length - 1 && equity > 1000) {
+    if (!pos && i >= cooldownUntilIdx && i < candles.length - 1 && equity > 0) {
       const curAtr = atr[i];
       const curRsi = rsi14[i];
       const curEma20 = ema20[i];
       const curEma50 = ema50[i];
-      const curEma200 = Number.isFinite(ema200[i]) ? ema200[i] : curEma50;
+      const curEma200 = ema200[i];
       const curVolSma = volSma20[i] || 1;
       const volRatio = bar.volume / Math.max(curVolSma, 1e-6);
-      const funding = findLatestFunding(fundingRates, bar.time * 1000);
+      const funding = findLatestFunding(fundingRates, closeTime * 1000 - 1);
 
       if (Number.isFinite(curAtr) && curAtr > 0 && Number.isFinite(curRsi)) {
         let signalSide: 'LONG' | 'SHORT' | null = null;
@@ -531,12 +554,7 @@ export function runBacktest(
             signalNote = `EMA200 下方放量跌破 20 期低点 (${volRatio.toFixed(1)}x)`;
           }
         } else if (cfg.strategyId === 'bollinger_reversion') {
-          if (
-            Number.isFinite(bb.lower[i]) &&
-            bar.low < bb.lower[i] &&
-            curRsi < 32 &&
-            bar.close > bar.open
-          ) {
+          if (Number.isFinite(bb.lower[i]) && bar.low < bb.lower[i] && curRsi < 32 && bar.close > bar.open) {
             signalSide = 'LONG';
             signalNote = `击穿 2.2σ 布林下轨企稳 · RSI ${curRsi.toFixed(0)}`;
           } else if (
@@ -553,9 +571,7 @@ export function runBacktest(
         if (signalSide) {
           const nextBar = candles[i + 1];
           const entryPrice =
-            signalSide === 'LONG'
-              ? nextBar.open * (1 + slipRate)
-              : nextBar.open * (1 - slipRate);
+            signalSide === 'LONG' ? nextBar.open * (1 + slipRate) : nextBar.open * (1 - slipRate);
           const stopDist = Math.max(curAtr * cfg.atrStopMult, entryPrice * 0.0035);
           const riskUsd = equity * (cfg.riskPerTradePct / 100);
           const rawSize = riskUsd / stopDist;
@@ -574,10 +590,9 @@ export function runBacktest(
               entryPrice,
               initialSize: size,
               remainSize: size,
-              riskUsd,
+              riskUsd: size * stopDist,
               stopLoss: signalSide === 'LONG' ? entryPrice - stopDist : entryPrice + stopDist,
-              partialTpPrice:
-                signalSide === 'LONG' ? entryPrice + stopDist : entryPrice - stopDist,
+              partialTpPrice: signalSide === 'LONG' ? entryPrice + stopDist : entryPrice - stopDist,
               takeProfit:
                 signalSide === 'LONG'
                   ? entryPrice + stopDist * cfg.tpRewardRatio
@@ -588,31 +603,14 @@ export function runBacktest(
               partialTriggered: false,
               realizedPartialPnl: 0,
               entryFee,
+              partialFee: 0,
+              fundingPaid: 0,
               signalNote,
             };
           }
         }
       }
     }
-
-    // 3. 记录逐根权益曲线与回撤
-    const markEquity = pos
-      ? equity +
-        (pos.side === 'LONG'
-          ? (bar.close - pos.entryPrice) * pos.remainSize
-          : (pos.entryPrice - bar.close) * pos.remainSize)
-      : equity;
-
-    if (markEquity > peakEquity) peakEquity = markEquity;
-    const ddPct = peakEquity > 0 ? ((peakEquity - markEquity) / peakEquity) * 100 : 0;
-    if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
-
-    equityCurve.push({
-      time: bar.time,
-      equity: markEquity,
-      benchmarkEquity: cfg.initialCapital * (bar.close / firstPrice),
-      drawdownPct: ddPct,
-    });
   }
 
   // ─── 汇总量化核心统计 ──────────────────────────────────────────────
@@ -624,25 +622,16 @@ export function runBacktest(
   const winRatePct = trades.length > 0 ? (wins.length / trades.length) * 100 : 0;
   const avgWinUsd = wins.length > 0 ? grossWin / wins.length : 0;
   const avgLossUsd = losses.length > 0 ? grossLoss / losses.length : 0;
-  const payoffRatio = avgLossUsd > 0 ? avgWinUsd / avgLossUsd : avgWinUsd > 0 ? 9.9 : 0;
-  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? 9.9 : 0;
-  const expectancyUsd =
-    trades.length > 0 ? trades.reduce((a, t) => a + t.netPnl, 0) / trades.length : 0;
-  const expectancyR =
-    trades.length > 0 ? trades.reduce((a, t) => a + t.rMultiple, 0) / trades.length : 0;
+  const payoffRatio = avgLossUsd > 0 ? avgWinUsd / avgLossUsd : NaN;
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : NaN;
+  const expectancyUsd = trades.length > 0 ? trades.reduce((a, t) => a + t.netPnl, 0) / trades.length : 0;
+  const expectancyR = trades.length > 0 ? trades.reduce((a, t) => a + t.rMultiple, 0) / trades.length : 0;
 
-  // 简化夏普比率（基于逐笔收益序列）
-  let sharpeRatio = 0;
-  if (trades.length >= 3) {
-    const rets = trades.map((t) => t.netPnl / cfg.initialCapital);
-    const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
-    const variance =
-      rets.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, rets.length - 1);
-    const std = Math.sqrt(variance);
-    if (std > 1e-8) {
-      sharpeRatio = (mean / std) * Math.sqrt(trades.length);
-    }
-  }
+  // 等间隔权益收益，按全年连续交易折算，零无风险利率。
+  const returns = equityCurve.slice(1).map((p, i) => p.equity / equityCurve[i].equity - 1);
+  const mean = returns.reduce((sum, r) => sum + r, 0) / returns.length;
+  const variance = returns.reduce((sum, r) => sum + (r - mean) ** 2, 0) / (returns.length - 1);
+  const sharpeRatio = variance > 0 ? (mean / Math.sqrt(variance)) * Math.sqrt((365 * 86400) / step) : NaN;
 
   const longs = trades.filter((t) => t.side === 'LONG');
   const shorts = trades.filter((t) => t.side === 'SHORT');
@@ -651,9 +640,9 @@ export function runBacktest(
   return {
     symbol,
     strategyId: cfg.strategyId,
-    barsCount: candles.length,
+    barsCount: candles.length - startIdx,
     startTime: candles[startIdx]?.time ?? candles[0]?.time ?? 0,
-    endTime: candles[candles.length - 1]?.time ?? 0,
+    endTime: candles[candles.length - 1].time + step,
     initialCapital: cfg.initialCapital,
     finalEquity: equity,
     netReturnPct: ((equity - cfg.initialCapital) / cfg.initialCapital) * 100,
@@ -671,9 +660,9 @@ export function runBacktest(
     maxDrawdownPct,
     sharpeRatio,
     totalFeesUsd,
+    totalFundingUsd,
     longCount: longs.length,
-    longWinRatePct:
-      longs.length > 0 ? (longs.filter((t) => t.netPnl > 0).length / longs.length) * 100 : 0,
+    longWinRatePct: longs.length > 0 ? (longs.filter((t) => t.netPnl > 0).length / longs.length) * 100 : 0,
     shortCount: shorts.length,
     shortWinRatePct:
       shorts.length > 0 ? (shorts.filter((t) => t.netPnl > 0).length / shorts.length) * 100 : 0,
@@ -708,13 +697,9 @@ export function runWalkForwardOptimizer(
   fundingRates: HistoricalFundingPoint[],
   baseConfig: BacktestConfig
 ): OptimizerCandidate[] {
-  if (candles.length < 180) return [];
-
-  const splitIdx = Math.floor(candles.length * 0.7);
+  if (candles.length <= WARMUP + 1) return [];
+  const splitIdx = WARMUP + Math.floor(((candles.length - WARMUP) * 7) / 10);
   const trainCandles = candles.slice(0, splitIdx);
-  // 盲测集往前多带 60 根 K 线做指标预热，确保第一根盲测 K 线 EMA/ATR 准确
-  const oosCandles = candles.slice(Math.max(0, splitIdx - 60));
-
   const strategyIds: StrategyId[] = [
     'trend_trailing',
     'multi_factor_consensus',
@@ -728,11 +713,12 @@ export function runWalkForwardOptimizer(
 
   const trainResults: Array<{
     cfg: BacktestConfig;
-    train: BacktestSummary;
+    train: Pick<BacktestSummary, 'netReturnPct' | 'winRatePct' | 'profitFactor' | 'totalTrades'>;
     score: number;
   }> = [];
 
   for (const strategyId of strategyIds) {
+    if (needsFunding(strategyId) && !fundingRates.length) continue;
     for (const atrStopMult of atrMults) {
       for (const tpRewardRatio of tpRatios) {
         const partials = strategyId === 'trend_trailing' ? [false] : partialOpts;
@@ -743,7 +729,6 @@ export function runWalkForwardOptimizer(
             atrStopMult,
             tpRewardRatio,
             enablePartialTp,
-            cooldownBars: 6,
           };
           const train = runBacktest(symbol, trainCandles, fundingRates, cfg);
           if (train.totalTrades < 3) continue;
@@ -751,21 +736,22 @@ export function runWalkForwardOptimizer(
             train.netReturnPct * 0.55 +
             (Math.min(train.profitFactor, 4) - 1) * 12 -
             train.maxDrawdownPct * 0.35;
-          trainResults.push({ cfg, train, score });
+          const { netReturnPct, winRatePct, profitFactor, totalTrades } = train;
+          trainResults.push({ cfg, train: { netReturnPct, winRatePct, profitFactor, totalTrades }, score });
         }
       }
     }
   }
 
-  // 取训练集前 16 名进入样本外盲测
+  // 取训练集前 6 名进入样本外盲测
   trainResults.sort((a, b) => b.score - a.score);
-  const finalists = trainResults.slice(0, 16);
+  const finalists = trainResults.slice(0, 6);
 
   const evaluated: OptimizerCandidate[] = finalists.map((f) => {
-    const oos = runBacktest(symbol, oosCandles, fundingRates, f.cfg);
+    const oos = runBacktest(symbol, candles, fundingRates, f.cfg, splitIdx);
     const full = runBacktest(symbol, candles, fundingRates, f.cfg);
     const strat = BACKTEST_STRATEGIES.find((s) => s.id === f.cfg.strategyId);
-    const passedOos = oos.netReturnPct > 0 && oos.profitFactor > 1.05 && full.netReturnPct > 0;
+    const passedOos = oos.totalTrades >= 3 && oos.netReturnPct > 0 && oos.profitFactor > 1.05;
     return {
       rank: 0,
       config: f.cfg,
@@ -784,11 +770,6 @@ export function runWalkForwardOptimizer(
     };
   });
 
-  // 优先展示「通过盲测」的组合，再按盲测收益 + 全周期收益排序
-  evaluated.sort((a, b) => {
-    if (a.passedOos !== b.passedOos) return a.passedOos ? -1 : 1;
-    return b.oosReturnPct + b.fullReturnPct * 0.4 - (a.oosReturnPct + a.fullReturnPct * 0.4);
-  });
-
-  return evaluated.slice(0, 6).map((item, idx) => ({ ...item, rank: idx + 1 }));
+  // 样本外结果只用于展示，避免用验证集重新挑选参数。
+  return evaluated.map((item, idx) => ({ ...item, rank: idx + 1 }));
 }

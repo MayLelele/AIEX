@@ -1,27 +1,66 @@
-import type { CandleBar, SymbolCode } from './types';
+import type { CandleBar } from './types';
+
+const cooldownKey = 'binance-rest-retry-at';
+let retryAt = 0;
+let active = 0;
+const queue: Array<() => void> = [];
+
+export function restDelay() {
+  try { retryAt = Math.max(retryAt, Number(sessionStorage.getItem(cooldownKey)) || 0); } catch { /* memory only */ }
+  return Math.max(0, retryAt - Date.now());
+}
+
+function checkLimit(response: Response) {
+  if (response.status !== 429 && response.status !== 418) return;
+  const header = response.headers.get('Retry-After');
+  const seconds = Number(header);
+  const until = seconds > 0 ? Date.now() + seconds * 1000 : Date.parse(header ?? '');
+  retryAt = Math.max(retryAt, until > Date.now() ? until : Date.now() + 60_000);
+  try { sessionStorage.setItem(cooldownKey, String(retryAt)); } catch { /* memory only */ }
+  throw new Error('Binance REST limited: ' + response.status);
+}
 
 export async function fetchBinancePublicJson<T>(pathAndQuery: string, signal?: AbortSignal): Promise<T> {
-  const request = (url: string) => fetch(url, {
-    signal: signal && AbortSignal.any([signal, AbortSignal.timeout(5000)]),
-  });
-
-  // 优先从浏览器直连，以复用用户环境的系统网络代理。
+  // React may immediately dispose the first subscription during mount.
+  if (!pathAndQuery.startsWith('/fapi/v1/aggTrades?')) await Promise.resolve();
+  signal?.throwIfAborted();
+  if (restDelay()) throw new Error('Binance REST cooling down');
+  if (active >= 4) {
+    await new Promise<void>(resolve => {
+      if (/^\/fapi\/v1\/(aggTrades|klines)\?/.test(pathAndQuery)) queue.unshift(resolve);
+      else queue.push(resolve);
+    });
+  } else active++;
   try {
-    const direct = await request(`https://fapi.binance.com${pathAndQuery}`);
-    if (direct.ok) return (await direct.json()) as T;
-  } catch {
-    signal?.throwIfAborted();
+    const request = (base: string) => {
+      signal?.throwIfAborted();
+      if (restDelay()) throw new Error('Binance REST cooling down');
+      const history = pathAndQuery.startsWith('/fapi/v1/klines?');
+      const timeout = AbortSignal.timeout(history ? 15000 : 5000);
+      return fetch(base + pathAndQuery, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    };
+    try {
+      const direct = await request('https://fapi.binance.com');
+      checkLimit(direct);
+      if (direct.ok) return await direct.json() as T;
+    } catch (error) {
+      if (signal?.aborted || restDelay()) throw error;
+    }
+    const proxied = await request('/binance-fapi');
+    checkLimit(proxied);
+    if (!proxied.ok) throw new Error('Binance REST failed: ' + proxied.status);
+    return await proxied.json() as T;
+  } finally {
+    const next = queue.shift();
+    if (next) next();
+    else active--;
   }
-
-  const proxied = await request(`/binance-fapi${pathAndQuery}`);
-  if (!proxied.ok) throw new Error(`Binance REST failed: ${proxied.status}`);
-  return (await proxied.json()) as T;
 }
 
 export type BinanceChartInterval = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
 
 export async function fetchBinanceCandles(
-  symbol: SymbolCode,
+  symbol: string,
   interval: BinanceChartInterval,
   limit: number,
   signal?: AbortSignal,

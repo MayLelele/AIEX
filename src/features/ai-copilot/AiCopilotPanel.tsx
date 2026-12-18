@@ -1,3 +1,4 @@
+import { GlassTabs, GlassButton } from '@/components/liquid-glass';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -18,16 +19,22 @@ import {
   isDeepSeekReady,
   useDeepSeekStore,
 } from '@/shared/llm/deepseekStore';
-import { springGentle, springSnappy } from '@/shared/motion/presets';
+import { springGentle } from '@/shared/motion/presets';
 import { getDisplayTitle, useNewsStore } from '@/shared/news-feed/newsStore';
 import { usePaperStore } from '@/shared/paper-engine/paperStore';
 import { useSmartMoneyStore } from '@/shared/smart-money/smartMoneyStore';
-import { type AiStrategySuite, generateStrategySuite } from './aiSignalEngine';
+import { type AiStrategySuite, cappedOrderSize, generateStrategySuite } from './aiSignalEngine';
 import { AutoTraderCard } from './AutoTraderCard';
 import { useAutoTraderStore } from './autoTraderStore';
-import { DeepSeekConfigModal } from './DeepSeekConfigModal';
+import { startAutoTraderWithSweep } from './startAutoTraderWithSweep';
 
-export function AiCopilotPanel() {
+export function AiCopilotPanel({
+  hideAutoTrader = false,
+  embedded = false,
+}: {
+  hideAutoTrader?: boolean;
+  embedded?: boolean;
+}) {
   const activeSymbol = useMarketStore((s) => s.activeSymbol);
   const ticker = useMarketStore((s) => s.tickers[s.activeSymbol]);
   const bids = useMarketStore((s) => s.bids);
@@ -44,13 +51,12 @@ export function AiCopilotPanel() {
 
   const autoRunning = useAutoTraderStore((s) => s.running);
   const autoConfig = useAutoTraderStore((s) => s.config);
-  const startAuto = useAutoTraderStore((s) => s.start);
   const stopAuto = useAutoTraderStore((s) => s.stop);
-  const deepSeekEnabled = useDeepSeekStore((s) => s.enabled && s.apiKey.trim().length > 0);
+  const deepSeekActiveKey = useDeepSeekStore((s) => s.enabled ? s.apiKey : '');
   const deepSeekModel = useDeepSeekStore((s) => s.model);
   const scanSeqRef = useRef(0);
   const [scanning, setScanning] = useState(false);
-  const [suite, setSuite] = useState<AiStrategySuite | null>(null);
+  const [result, setSuite] = useState<AiStrategySuite | null>(null);
   const [selectedPlanIdx, setSelectedPlanIdx] = useState(0);
 
   const runScan = (forceLlm = false) => {
@@ -150,6 +156,7 @@ export function AiCopilotPanel() {
   };
 
   const hasValidPrice = Number.isFinite(ticker.lastPrice) && ticker.lastPrice > 0;
+  const suite = hasValidPrice && result?.symbol === activeSymbol ? result : null;
 
   // 当切换交易对、币安首帧价格到达、左侧选中新快讯、风控参数、DeepSeek 状态或持仓变化时，自动重算多套 AI 方案
   useEffect(() => {
@@ -162,7 +169,7 @@ export function AiCopilotPanel() {
     autoConfig.riskPerTradeUsd,
     autoConfig.enablePartialTp,
     autoConfig.maxLeverage,
-    deepSeekEnabled,
+    deepSeekActiveKey,
     deepSeekModel,
   ]);
 
@@ -191,13 +198,14 @@ export function AiCopilotPanel() {
       symbol: suite.symbol,
       side: activePlan.side,
       type: activePlan.orderType,
-      size: activePlan.size,
+      size: cappedOrderSize(suite.symbol, activePlan.size, execPrice, activePlan.stopLoss, useAutoTraderStore.getState().config.riskPerTradeUsd),
       leverage: activePlan.leverage,
       executionPrice: execPrice,
       takeProfit: activePlan.takeProfit,
       partialTpPrice: autoConfig.enablePartialTp ? activePlan.partialTpPrice : undefined,
       stopLoss: activePlan.stopLoss,
       source: 'AI_AGENT',
+      aiDecision: activePlan.entryDecision,
       aiReason: `[${activePlan.label}] ${suite.newsUsed ? (suite.newsUsed.titleZh ?? suite.newsUsed.title) : suite.headline}`,
       triggerTitle: suite.newsUsed ? (suite.newsUsed.titleZh ?? suite.newsUsed.title) : suite.headline,
     });
@@ -208,50 +216,60 @@ export function AiCopilotPanel() {
   return (
     <section
       className={cn(
-        'flex min-h-0 flex-1 flex-col rounded-xl border p-3.5 transition-colors',
-        isCrisis
-          ? 'border-sell/50 bg-gradient-to-b from-sell/10 via-card to-card'
-          : 'border-ai/35 bg-gradient-to-b from-ai/10 via-card to-card'
+        'flex min-h-0 flex-1 flex-col transition-colors',
+        embedded
+          ? 'p-3'
+          : cn(
+              'rounded-xl border p-3.5',
+              isCrisis
+                ? 'border-sell/50 bg-gradient-to-b from-sell/10 via-card to-card'
+                : 'border-ai/35 bg-gradient-to-b from-ai/10 via-card to-card'
+            )
       )}
     >
-      {/* 顶部栏：标题 + DeepSeek 接入按钮 + 自动托管开关 */}
-      <div className="mb-2.5 flex items-center justify-between gap-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <div
-            className={cn(
-              'relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
-              isCrisis ? 'bg-sell/20 text-sell' : 'bg-ai/20 text-ai'
-            )}
-          >
-            {isCrisis ? <ShieldAlert className="h-3.5 w-3.5" /> : <Bot className="h-3.5 w-3.5" />}
-            <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-buy animate-pulse" />
+      {/* 顶部栏：仅非嵌入模式展示完整标题；嵌入模式保留精简状态栏 */}
+      {!embedded && (
+        <div className="mb-2.5 flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <div
+              className={cn(
+                'relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md',
+                isCrisis ? 'bg-sell/20 text-sell' : 'bg-ai/20 text-ai'
+              )}
+            >
+              {isCrisis ? <ShieldAlert className="h-3.5 w-3.5" /> : <Bot className="h-3.5 w-3.5" />}
+              <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-buy animate-pulse" />
+            </div>
+            <h2 className="flex items-center gap-1 truncate text-xs font-semibold text-foreground">
+              {isCrisis ? 'AI 持仓救援' : 'AI 决策引擎'}
+              <Sparkles className="h-3 w-3 shrink-0 text-ai" />
+            </h2>
           </div>
-          <h2 className="flex items-center gap-1 truncate text-xs font-semibold text-foreground">
-            {isCrisis ? 'AI 持仓救援' : 'AI 决策引擎'}
-            <Sparkles className="h-3 w-3 shrink-0 text-ai" />
-          </h2>
-          <DeepSeekConfigModal onSaved={() => runScan(true)} />
-        </div>
 
-        <button
-          type="button"
-          onClick={() => (autoRunning ? stopAuto() : startAuto())}
-          className={cn(
-            'flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ring-1 transition-all cursor-pointer',
-            autoRunning
-              ? 'bg-buy/20 text-buy ring-buy/40'
-              : 'bg-muted text-muted-foreground ring-input hover:text-foreground'
+          {!hideAutoTrader && (
+            <GlassButton size="sm" material="tinted"
+              type="button"
+              aria-label="AI 自动交易"
+              aria-pressed={autoRunning}
+              onClick={(event) => autoRunning ? stopAuto() : void startAutoTraderWithSweep(event.currentTarget)}
+              className={cn(
+                'flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ring-1 transition-all cursor-pointer',
+                autoRunning
+                  ? 'bg-buy/20 text-buy ring-buy/40'
+                  : 'bg-muted text-muted-foreground ring-input hover:text-foreground'
+              )}
+            >
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 rounded-full',
+                  autoRunning ? 'bg-buy animate-ping' : 'bg-muted-foreground'
+                )}
+              />
+              {autoRunning ? '自动交易运行中' : '开启自动交易'}
+            </GlassButton>
           )}
-        >
-          <span
-            className={cn(
-              'h-1.5 w-1.5 rounded-full',
-              autoRunning ? 'bg-buy animate-ping' : 'bg-muted-foreground'
-            )}
-          />
-          {autoRunning ? '自动交易运行中' : '开启自动交易'}
-        </button>
-      </div>
+        </div>
+      )}
 
       {/* 左侧情报联动锚点提示条 */}
       {activeNews && (
@@ -278,36 +296,15 @@ export function AiCopilotPanel() {
 
       {/* 3 套应对方案切换胶囊 */}
       {suite && (
-        <div className="mb-2.5 grid grid-cols-3 gap-1 rounded-lg bg-muted/90 p-1 ring-1 ring-border">
-          {suite.plans.map((p, idx) => {
-            const active = idx === selectedPlanIdx;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setSelectedPlanIdx(idx)}
-                className={cn(
-                  'relative rounded-md py-1 text-[11px] font-medium transition-colors cursor-pointer truncate px-1',
-                  active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="ai-plan-tab"
-                    transition={springSnappy}
-                    className={cn(
-                      'absolute inset-0 rounded-md ring-1',
-                      isCrisis
-                        ? 'bg-sell/25 ring-sell/40'
-                        : 'bg-ai/25 ring-ai/40'
-                    )}
-                  />
-                )}
-                <span className="relative z-10">{p.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <GlassTabs
+          size="sm"
+          aria-label="AI 决策方案"
+          value={suite.plans[selectedPlanIdx]?.id ?? null}
+          options={suite.plans.map(plan => ({ value: plan.id, label: <span>{plan.label}</span> }))}
+          onValueChange={id => setSelectedPlanIdx(suite.plans.findIndex(plan => plan.id === id))}
+          className="mb-2.5 w-full [&_button]:min-w-0 [&_button]:flex-1 [&_button]:overflow-hidden [&_button]:px-1!"
+          highlightClassName={isCrisis ? 'bg-sell/25' : 'bg-ai/25'}
+        />
       )}
 
       {/* 当前选中的方案详情卡 */}
@@ -418,8 +415,7 @@ export function AiCopilotPanel() {
 
             {/* 执行与刷新按钮 */}
             <div className="flex gap-2">
-              <motion.button
-                whileTap={{ scale: 0.97 }}
+              <GlassButton size="sm" material="tinted"
                 type="button"
                 onClick={handleExecutePlan}
                 className={cn(
@@ -433,9 +429,9 @@ export function AiCopilotPanel() {
               >
                 <Zap className="h-3.5 w-3.5" />
                 <span>一键执行「{activePlan.label}」</span>
-              </motion.button>
+              </GlassButton>
 
-              <button
+              <GlassButton size="sm" material="tinted"
                 type="button"
                 onClick={() => runScan(true)}
                 disabled={scanning}
@@ -443,14 +439,14 @@ export function AiCopilotPanel() {
                 className="flex items-center justify-center rounded-lg bg-secondary px-2.5 text-foreground/80 hover:bg-accent transition-colors cursor-pointer"
               >
                 <RefreshCw className={cn('h-3.5 w-3.5', scanning && 'animate-spin')} />
-              </button>
+              </GlassButton>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
       {/* 快讯驱动自动交易控制台 */}
-      <AutoTraderCard />
+      {!hideAutoTrader && <AutoTraderCard />}
     </section>
   );
 }

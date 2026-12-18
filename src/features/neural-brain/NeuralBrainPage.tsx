@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { getTodayAiRealizedPnl, getTodayStart } from '@/features/ai-copilot/autoTraderEngine';
 import { useAutoTraderStore } from '@/features/ai-copilot/autoTraderStore';
 import { useMarketStore } from '@/shared/binance/marketStore';
+import { translate } from '@/shared/i18n/translate';
 import { cn, formatPrice, formatSignedUsd } from '@/shared/lib/cn';
 import { useDeepSeekStore } from '@/shared/llm/deepseekStore';
 import { getDisplayTitle, useNewsStore } from '@/shared/news-feed/newsStore';
@@ -504,9 +505,9 @@ export function NeuralBrainPage() {
               bias={brainBias.side}
               activityLevel={autoRunning ? 0.85 : 0.4}
               pulseEvent={pulseEvent}
-              hudTopLabel={`MODEL P(${brainBias.side}) ${brainBias.prob}.0% · ${activeSymbol} $${Number.isFinite(ticker.lastPrice) ? formatPrice(ticker.lastPrice) : '--'} · ATR ±${atrStopPct.toFixed(2)}%`}
-              hudCenterLabel={`ENGINE: ${dsEnabled ? 'DEEPSEEK-NEURAL' : 'QUANT-MULTI-AGENT'} · WHALE CONSENSUS ${activeCons?.dominantSide ?? 'NEUTRAL'} ${activeCons?.consensusPct ?? 50}%`}
-              hudBottomLabel="A TICK REACHING THE TORUS RAISES NEEDLES THERE · GOLD RAY = AI ORDER DISCHARGE TO EXECUTION STACK"
+              hudTopLabel={translate(`MODEL P(${brainBias.side}) ${brainBias.prob}.0% · ${activeSymbol} $${Number.isFinite(ticker.lastPrice) ? formatPrice(ticker.lastPrice) : '--'} · ATR ±${atrStopPct.toFixed(2)}%`, newsLanguage)}
+              hudCenterLabel={translate(`ENGINE: ${dsEnabled ? 'DEEPSEEK-NEURAL' : 'QUANT-MULTI-AGENT'} · WHALE CONSENSUS ${activeCons?.dominantSide ?? 'NEUTRAL'} ${activeCons?.consensusPct ?? 50}%`, newsLanguage)}
+              hudBottomLabel={translate('A TICK REACHING THE TORUS RAISES NEEDLES THERE · GOLD RAY = AI ORDER DISCHARGE TO EXECUTION STACK', newsLanguage)}
             />
           </div>
 

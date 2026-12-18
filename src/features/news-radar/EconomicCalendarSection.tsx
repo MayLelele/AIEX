@@ -1,7 +1,17 @@
+import { PanelSkeleton } from '@/shared/ui/PanelSkeleton';
+import { GlassLayer } from '@/components/liquid-glass/glass-layer';
 import { useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { cn } from '@/shared/lib/cn';
 import { type EconomicEvent, getDisplayTitle, useNewsStore } from '@/shared/news-feed/newsStore';
+import { ImportanceFilterButton, type ImportanceTier } from './ImportanceFilterButton';
+
+const CALENDAR_TIERS: ImportanceTier[] = [
+  { value: 0, shortLabel: '全部', label: '全部事件', desc: '含假日与低影响', tone: 'neutral' },
+  { value: 30, shortLabel: '低+', label: '低影响及以上', desc: '重要性 ≥ 30%', tone: 'buy' },
+  { value: 60, shortLabel: '中+', label: '中影响及以上', desc: '重要性 ≥ 60%', tone: 'warning' },
+  { value: 90, shortLabel: '重磅', label: '高影响重磅', desc: '重要性 ≥ 90%', tone: 'sell' },
+];
 
 const IMPACT_LABELS: Record<EconomicEvent['impact'], string> = {
   High: '高',
@@ -10,7 +20,10 @@ const IMPACT_LABELS: Record<EconomicEvent['impact'], string> = {
   Holiday: '假日',
 };
 
-const DAY_FORMAT = new Intl.DateTimeFormat('zh-CN', { weekday: 'long', month: 'long', day: 'numeric' });
+const DAY_FORMAT = {
+  zh: new Intl.DateTimeFormat('zh-CN', { weekday: 'long', month: 'long', day: 'numeric' }),
+  en: new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }),
+};
 const CLOCK_FORMAT = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const TABLE_COLUMNS = '@min-[31rem]:grid-cols-[3.25rem_minmax(0,1fr)_2.75rem_3.75rem_3.75rem]';
 const COUNTRY_FILTER_CLASS = 'cursor-pointer rounded-md border border-border bg-muted px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground aria-pressed:border-buy/30 aria-pressed:bg-buy/10 aria-pressed:text-buy';
@@ -28,9 +41,11 @@ function formatCnClock(ts: number): string {
 
 export function EconomicCalendarSection({
   detailed = false,
+  glass = false,
   onSelected,
 }: {
   detailed?: boolean;
+  glass?: boolean;
   onSelected?: () => void;
 }) {
   const events = useNewsStore((s) => s.calendarEvents);
@@ -41,10 +56,18 @@ export function EconomicCalendarSection({
   const selectCalendarEventForAi = useNewsStore((s) => s.selectCalendarEventForAi);
   const fetchRealCalendar = useNewsStore((s) => s.fetchRealCalendar);
 
-  const [minImportance, setMinImportance] = useState(55);
+  const [minImportance, setMinImportance] = useState(60);
   const [countryCodes, setCountryCodes] = useState<string[]>([]);
   const [impact, setImpact] = useState('all');
   const eventListRef = useRef<HTMLDivElement>(null);
+
+  const tierCounts = useMemo(() => {
+    const map: Record<number, number> = {};
+    for (const tier of CALENDAR_TIERS) {
+      map[tier.value] = events.filter((ev) => ev.importance >= tier.value).length;
+    }
+    return map;
+  }, [events]);
 
   const countryOptions = useMemo(
     () => Array.from(new Map(events.map((event) => [event.countryCode, event.countryLabel])).entries())
@@ -68,7 +91,7 @@ export function EconomicCalendarSection({
   }
 
   const refreshButton = (
-    <button
+    <button data-glass-host={glass ? '' : undefined}
       type="button"
       onClick={() => void fetchRealCalendar()}
       disabled={loading}
@@ -76,6 +99,7 @@ export function EconomicCalendarSection({
       aria-label="刷新经济日历"
       className="cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
     >
+      {glass && <GlassLayer material="tinted" pull={false} />}
       <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} aria-hidden="true" />
     </button>
   );
@@ -139,26 +163,23 @@ export function EconomicCalendarSection({
           </fieldset>
         </div>
       ) : (
-        <>
-          <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-[10px] text-muted-foreground">
-            <span className="shrink-0">重要性</span>
-            <input
-              type="range"
-              min={0}
-              max={90}
-              step={30}
+        <div className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-2">
+          <span className="truncate text-[11px] font-medium text-buy">
+            今天 {DAY_FORMAT[language].format(new Date())}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <ImportanceFilterButton
+              tiers={CALENDAR_TIERS}
               value={minImportance}
-              onChange={(event) => setMinImportance(Number(event.target.value))}
-              aria-label="日历最低重要性"
-              className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-secondary accent-foreground"
+              onChange={setMinImportance}
+              counts={tierCounts}
+              heading="日历重要性门槛"
+              tooltip="按事件重要性筛选经济日历"
+              unit="项"
             />
-            <span className="w-7 text-right font-tabular text-foreground/80">{minImportance}%</span>
             {refreshButton}
           </div>
-          <div className="border-b border-buy/20 bg-buy/10 px-3 py-1.5 text-[11px] font-medium text-buy">
-            今天 {DAY_FORMAT.format(new Date())}
-          </div>
-        </>
+        </div>
       )}
 
       <div ref={eventListRef} className="min-h-0 flex-1 overflow-y-auto">
@@ -176,7 +197,7 @@ export function EconomicCalendarSection({
             {Array.from(grouped, ([dateKey, list]) => (
               <div key={dateKey}>
                 <div className={cn('sticky top-0 z-10 border-b border-border bg-muted px-3 py-1.5 text-[11px] font-semibold text-foreground', detailed && 'px-4 py-2 text-xs')}>
-                  {DAY_FORMAT.format(list[0].timestamp)}
+                  {DAY_FORMAT[language].format(list[0].timestamp)}
                 </div>
                 <div className="divide-y divide-border">
                   {list.map((event) => {
@@ -206,7 +227,7 @@ export function EconomicCalendarSection({
                           )}
                         />
                         <time dateTime={event.dateIso} className={cn('w-14 shrink-0 pt-0.5 text-[10px] text-muted-foreground font-tabular', detailed && 'w-10 text-xs')}>
-                          {detailed ? CLOCK_FORMAT.format(event.timestamp) : formatCnClock(event.timestamp)}
+                          {detailed || language === 'en' ? CLOCK_FORMAT.format(event.timestamp) : formatCnClock(event.timestamp)}
                         </time>
 
                         <span className="min-w-0 flex-1">
@@ -219,7 +240,7 @@ export function EconomicCalendarSection({
                               {event.previous && <span>前值 {event.previous}</span>}
                             </span>
                           </span>
-                          <span className={cn('block text-xs font-medium leading-snug text-foreground', detailed && 'text-[13px]')}>
+                          <span translate="no" className={cn('block text-xs font-medium leading-snug text-foreground', detailed && 'text-[13px]')}>
                             {getDisplayTitle(event, language)}
                           </span>
                         </span>
@@ -244,9 +265,11 @@ export function EconomicCalendarSection({
               </div>
             ))}
           </>
+        ) : loading && !events.length ? (
+          <PanelSkeleton shape="feed" label="正在加载经济日历" className="h-80 max-h-full" />
         ) : (
           <div role="status" className={cn('px-4 py-10 text-center text-xs text-muted-foreground', error && 'text-sell')}>
-            {loading ? '正在拉取本周全球宏观经济日历...' : error ?? '当前筛选条件下没有日程'}
+            {error ?? '当前筛选条件下没有日程'}
           </div>
         )}
       </div>

@@ -1,15 +1,22 @@
-# Binance 实时行情网关 (`src/shared/binance`)
+# Binance 实时行情网关
 
-## 1. 模块职责
-100% 纯直连币安 U 本位永续合约（USDⓈ-M Futures）**免鉴权公开实时行情**，无任何本地模拟回退数据，为整个交易台提供真实 1m K 线、10 档盘口深度、逐笔成交、标记价格与资金费率。
+## 1. 业务职责
+为交易台、HUD 和本地模拟撮合提供币安 U 本位公开行情。应用挂载时调用一次 `startMarketFeed()`，卸载时释放连接、请求和订阅。无需交易密钥。
 
-## 2. 核心数据流与自动重连机制
-- **REST 快照**：优先浏览器直连 `https://fapi.binance.com`（失败自动回退本地 Vite 代理 `/binance-fapi`），拉取历史 150 根 1m K 线、24h 行情、初始 10 档盘口与初始最近 20 笔逐笔成交。
-- `publicRest.ts` 提供 `fetchBinanceCandles`，供行情快照和备用图表按请求周期读取真实 K 线。备用图请求支持取消，直连和代理分别设超时。
-- **WebSocket 实时流**：按币安合约最新分区规范建立两条直连流：
-  - `wss://fstream.binance.com/public/stream`：订阅当前活跃币种的 `@depth10@100ms` 盘口深度。
-  - `wss://fstream.binance.com/market/stream`：订阅当前活跃币种的 `@aggTrade`、`@markPrice@1s` 与 `@kline_1m`，同时后台订阅其余支持币种的 `@aggTrade` 与 `@markPrice@1s`，确保切币后跨币种持仓盈亏与止盈止损仍实时更新。
-- **断线自动重连**：当 WebSocket 意外断开时自动进入 `reconnecting` 状态并在 2 秒后持续自动重连，右上角状态栏亦支持手动触发重连。
+## 2. 数据流
+历史 K 线单次请求超时为 15 秒，成功时保存显示快照。挂载时已取消的普通请求在发送前退出，逐笔回补立即执行。
 
-## 3. 联动关系
-每次收到币安最新逐笔成交价更新时，自动调用 `usePaperStore.getState().onPriceTick(symbol, price)` 驱动本地撮合与止盈止损检查。
+共享 REST 同时最多发出 4 个请求，优先处理逐笔回补和 K 线。429/418 按 Retry-After 在本标签页暂停请求，缺省等待 60 秒，刷新后仍生效。限流时不走代理重试。K 线独立于逐笔成交回补加载，冷却后自动重试。
+
+每 15 分钟通过 exchangeInfo 更新在交易的 USDT 永续列表和价格、数量精度。首次失败保留内置 11 个合约。图表、持仓、挂单共用按需订阅，最后一个使用者离开后释放。
+
+- 一条 `/market/stream` 常驻订阅 BTC、ETH、SOL 的 `@aggTrade` 和 `@markPrice@1s`。其他图表合约按需在同一连接上订阅成交。标记价和资金费率仅供展示。当前品种的十档深度走独立 `/public/stream`。
+- `tradeSequence.ts` 按币种、聚合成交 ID 去重排序。遇到跳号先缓存新成交，通过 `/fapi/v1/aggTrades?fromId=…` 分页补齐缺口。就绪后逐条调用 `onPriceTick(symbol, price, tradeTimeMs)`，用同一批成交更新最新价、最近成交和实时 K 线。
+- `subscribeCandles(symbol, interval, listener)` 按合约和周期共享最近 200 根 K 线。交易台和 HUD 共用 1m 订阅。按 UTC 聚合成交，历史快照负责初始化、历史校正和成交量校准。REST 优先直连，失败走开发代理。快照不参与撮合。
+- 会话内按币种保存已处理的成交序号及时间，键为 `ai-futures-aggregate-cursors-v1`。每 5 秒及离开页面时写入，刷新后仅有持仓或挂单的品种从该进度续接，其他品种直接接收新成交。没有记录时从首次收到的实时成交开始。
+
+## 3. 交互关键点
+切币仅更换盘口和当前 K 线订阅，换周期不重启成交连接。断开后 2 秒重连，网络恢复或长时间无消息时重新连接。持仓和委托的品种单独检查成交活跃度。行情补齐期间图表显示进度，交易按真实成交时间判断，防止开仓前的价格误触发。连续三次回补失败或缺口跨度超过 20,000 个 ID 时，处理仍可确认的成交，恢复实时监控并提示历史触发可能遗漏。
+
+## 4. 待办扩展
+当前仅支持同一标签页的短时断线恢复。长时间离线和跨设备持续监控需要服务端记录成交进度。运行 `node --test src/shared/binance/*.test.mjs src/shared/paper-engine/*.test.mjs` 可验证插针补齐、去重、重连和保本时序。

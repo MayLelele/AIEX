@@ -13,7 +13,10 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { cn } from '@/shared/lib/cn';
 import { buildHummingbirdRig } from './hummingbirdGeometry';
+import { buildWhaleRig } from './whaleModel';
 
+type Species = 'hummingbird' | 'whale';
+type ModelRig = Pick<ReturnType<typeof buildHummingbirdRig>, 'root' | 'materials' | 'update'>;
 type RenderMode = 'digits' | 'solid' | 'wireframe';
 type CharsetKey = 'digits' | 'binary' | 'ascii';
 type PaletteKey = 'mono' | 'ai' | 'matrix' | 'gold';
@@ -54,10 +57,25 @@ function createAmbientParticles(count: number): AmbientParticle[] {
   }));
 }
 
+function frameModel(species: Species, camera: THREE.PerspectiveCamera, controls: OrbitControls) {
+  controls.target.set(0, 0, 0);
+  if (species === 'whale') {
+    const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
+    const distance = Math.max(1.55, 2.65 / camera.aspect) / Math.tan(halfFov) + 0.75;
+    camera.position.set(1.85, 0.18, 6.1).setLength(distance);
+    controls.maxDistance = Math.max(14, distance * 2);
+  } else {
+    camera.position.set(4.6, 1.0, 2.9);
+    controls.maxDistance = 10;
+  }
+  controls.update();
+}
+
 export function HummingbirdLabPage() {
   const setActivePage = useLayoutStore((s) => s.setActivePage);
 
   // 调试参数
+  const [species, setSpecies] = useState<Species>('hummingbird');
   const [renderMode, setRenderMode] = useState<RenderMode>('digits');
   const [charset, setCharset] = useState<CharsetKey>('digits');
   const [palette, setPalette] = useState<PaletteKey>('mono');
@@ -77,6 +95,7 @@ export function HummingbirdLabPage() {
 
   // 用 ref 实时向 rAF 渲染循环同步最新调试参数，避免频繁重建 WebGL 上下文
   const paramsRef = useRef({
+    species,
     renderMode,
     charset,
     palette,
@@ -87,6 +106,7 @@ export function HummingbirdLabPage() {
     showParticles,
   });
   paramsRef.current = {
+    species,
     renderMode,
     charset,
     palette,
@@ -133,8 +153,10 @@ export function HummingbirdLabPage() {
     underLight.position.set(0, -4, 2);
     scene.add(underLight);
 
-    // 构建 3D 蜂鸟
-    const rig = buildHummingbirdRig();
+    const bird = buildHummingbirdRig();
+    let whale: ReturnType<typeof buildWhaleRig> | undefined;
+    let shownSpecies: Species = 'hummingbird';
+    let rig: ModelRig = bird;
     scene.add(rig.root);
 
     // 交互轨道控制器（绑定在顶层容器上，无论字符模式还是 3D 模式都可丝滑拖拽旋转缩放）
@@ -216,6 +238,19 @@ export function HummingbirdLabPage() {
       const elapsed = clock.getElapsedTime();
       const p = paramsRef.current;
 
+      if (shownSpecies !== p.species) {
+        scene.remove(rig.root);
+        if (p.species === 'whale') {
+          whale ??= buildWhaleRig();
+          rig = whale;
+        } else {
+          rig = bird;
+        }
+        scene.add(rig.root);
+        shownSpecies = p.species;
+        frameModel(shownSpecies, camera, controls);
+      }
+      (scene.background as THREE.Color).setHex(p.species === 'whale' && p.renderMode !== 'digits' ? 0x202123 : 0x000000);
       controls.autoRotate = p.autoRotate;
       controls.update();
 
@@ -315,17 +350,32 @@ export function HummingbirdLabPage() {
       ro.disconnect();
       controls.dispose();
       sampleTarget.dispose();
+      for (const model of [bird, whale]) {
+        if (!model) continue;
+        const geometries = new Set<THREE.BufferGeometry>();
+        model.root.traverse(object => {
+          if (object instanceof THREE.Mesh) geometries.add(object.geometry);
+        });
+        geometries.forEach(geometry => geometry.dispose());
+        model.materials.forEach(material => material.dispose());
+      }
       renderer.dispose();
     };
   }, []);
 
   const handleResetView = () => {
     if (cameraRef.current && controlsRef.current) {
-      cameraRef.current.position.set(4.6, 1.0, 2.9);
-      controlsRef.current.target.set(0, 0, 0);
-      controlsRef.current.update();
+      frameModel(species, cameraRef.current, controlsRef.current);
     }
   };
+
+  function selectSpecies(next: Species) {
+    if (species === next) return;
+    setSpecies(next);
+    setRenderMode(next === 'whale' ? 'solid' : 'digits');
+    setFlapSpeed(next === 'whale' ? 1 : 1.1);
+    setAutoRotate(next === 'hummingbird');
+  }
 
   return (
     <main className="mx-auto flex min-h-0 w-full max-w-[1920px] flex-1 gap-3 overflow-hidden p-3">
@@ -335,7 +385,7 @@ export function HummingbirdLabPage() {
         <div className="pointer-events-none absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 font-tabular">
           <div className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card/85 px-2.5 py-1 text-xs font-medium text-foreground backdrop-blur-md">
             <Sparkles className="h-3.5 w-3.5 text-ai" />
-            <span>3D 数字蜂鸟 · Three.js</span>
+            <span>{species === 'whale' ? '3D 座头鲸' : '3D 数字蜂鸟 · Three.js'}</span>
           </div>
           <div className="rounded-lg border border-border bg-card/80 px-2 py-1 text-[11px] text-muted-foreground backdrop-blur-md">
             {fps} FPS
@@ -396,12 +446,32 @@ export function HummingbirdLabPage() {
         <div className="flex items-center justify-between border-b border-border pb-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
             <SlidersHorizontal className="h-3.5 w-3.5 text-ai" />
-            <span>蜂鸟渲染调试面板</span>
+            <span>模型渲染设置</span>
           </div>
           <span className="rounded bg-ai/15 px-1.5 py-0.5 text-[10px] font-medium text-ai">
             WebGL + ASCII
           </span>
         </div>
+
+        <fieldset className="space-y-1.5">
+          <legend className="text-[11px] font-medium text-muted-foreground">模型类型</legend>
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/80 p-1 ring-1 ring-border">
+            {(['hummingbird', 'whale'] as const).map(model => (
+              <button
+                key={model}
+                type="button"
+                aria-pressed={model === species}
+                onClick={() => selectSpecies(model)}
+                className={cn(
+                  'cursor-pointer rounded-md py-1.5 text-xs font-medium',
+                  model === species ? 'bg-secondary text-foreground ring-1 ring-input' : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {model === 'whale' ? '鲸鱼' : '蜂鸟'}
+              </button>
+            ))}
+          </div>
+        </fieldset>
 
         {/* 1. 渲染模式 */}
         <div className="space-y-1.5">
@@ -481,13 +551,14 @@ export function HummingbirdLabPage() {
         {/* 4. 翅膀拍打频率 */}
         <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-2.5 font-tabular">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-muted-foreground">翅膀振翅速度</span>
+            <span className="text-muted-foreground">{species === 'whale' ? '游动速度' : '翅膀振翅速度'}</span>
             <span className="font-semibold text-foreground">
               {flapSpeed === 0 ? '已暂停' : `${flapSpeed.toFixed(1)}x`}
             </span>
           </div>
           <input
             type="range"
+            aria-label={species === 'whale' ? '游动速度' : '翅膀振翅速度'}
             min={0}
             max={3}
             step={0.1}
@@ -498,7 +569,7 @@ export function HummingbirdLabPage() {
           <div className="flex justify-between text-[10px] text-muted-foreground/80">
             <span>静止</span>
             <span>慢放调试</span>
-            <span>高速悬停</span>
+            <span>{species === 'whale' ? '快速游动' : '高速悬停'}</span>
           </div>
         </div>
 
@@ -567,9 +638,11 @@ export function HummingbirdLabPage() {
           </button>
         </div>
 
-        <p className="mt-auto rounded-lg bg-muted/50 p-2.5 text-[10px] leading-relaxed text-muted-foreground">
-          提示：可先切换至「3D 实体 / 线框」观察蜂鸟体型与 8 字形振翅轨迹，再切回「数字字符」精调密度与振翅频率。
-        </p>
+        {species === 'hummingbird' && (
+          <p className="mt-auto rounded-lg bg-muted/50 p-2.5 text-[10px] leading-relaxed text-muted-foreground">
+            提示：可先切换至「3D 实体 / 线框」观察蜂鸟体型与 8 字形振翅轨迹，再切回「数字字符」精调密度与振翅频率。
+          </p>
+        )}
       </aside>
     </main>
   );

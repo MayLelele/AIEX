@@ -1,3 +1,5 @@
+import { PanelSkeleton } from '@/shared/ui/PanelSkeleton';
+import { GlassBadge } from '@/components/liquid-glass/glass-badge';
 import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { cn, formatPrice, formatQty } from '@/shared/lib/cn';
@@ -6,26 +8,26 @@ const DEPTH_LEVELS = 6;
 const RECENT_TRADES_LIMIT = 8;
 
 export function OrderbookPanel() {
+  const connecting = useMarketStore((s) => s.status === 'connecting');
   const activeSymbol = useMarketStore((s) => s.activeSymbol);
   const ticker = useMarketStore((s) => s.tickers[s.activeSymbol]);
   const bids = useMarketStore((s) => s.bids);
   const asks = useMarketStore((s) => s.asks);
-  const recentTrades = useMarketStore((s) => s.recentTrades);
 
   const visibleAsks = asks.slice(0, DEPTH_LEVELS);
   const visibleBids = bids.slice(0, DEPTH_LEVELS);
   const maxAskTotal = Math.max(...visibleAsks.map((a) => a.total), 1);
   const maxBidTotal = Math.max(...visibleBids.map((b) => b.total), 1);
   const reversedAsks = [...visibleAsks].reverse();
-  const visibleTrades = recentTrades.slice(0, RECENT_TRADES_LIMIT);
   const isUp = ticker.priceChangePercent >= 0;
+  if (!asks.length && !bids.length && connecting) return <PanelSkeleton shape="depth" label="正在加载盘口" />;
 
   return (
-    <section className="flex h-full flex-col rounded-xl border border-border bg-card overflow-hidden">
+    <section className="flex h-full min-h-0 flex-col overflow-auto bg-card">
       {/* 面板顶部标题栏 */}
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
         <span className="text-xs font-medium text-foreground">盘口深度</span>
-        <span className="text-[11px] text-muted-foreground/80">{activeSymbol}</span>
+        <GlassBadge speed={0} className="w-20! bg-secondary! text-foreground!">{activeSymbol}</GlassBadge>
       </div>
 
       {/* 上半区：买卖盘口深度 */}
@@ -68,7 +70,7 @@ export function OrderbookPanel() {
         <div className="my-1.5 flex items-center justify-between rounded-lg bg-muted/90 px-2.5 py-1.5 ring-1 ring-border">
           <div
             className={cn(
-              'flex items-center gap-1 font-semibold text-sm',
+              'flex items-center gap-1 text-base font-semibold leading-tight tracking-tight',
               isUp ? 'text-buy' : 'text-sell'
             )}
           >
@@ -112,8 +114,18 @@ export function OrderbookPanel() {
         </div>
       </div>
 
-      {/* 下半区：最新逐笔成交 */}
-      <div className="flex flex-1 min-h-0 flex-col border-t border-border">
+    </section>
+  );
+}
+
+export function RecentTradesPanel() {
+  const connecting = useMarketStore((s) => s.status === 'connecting');
+  const activeSymbol = useMarketStore((s) => s.activeSymbol);
+  const recentTrades = useMarketStore((s) => s.recentTrades);
+  const visibleTrades = recentTrades.slice(0, RECENT_TRADES_LIMIT);
+  return (
+    <section className="flex h-full min-h-0 flex-col overflow-hidden bg-card">
+      <div className="flex flex-1 min-h-0 flex-col">
         <div className="flex items-center justify-between px-3 py-1.5 border-b border-border">
           <span className="text-xs font-medium text-foreground">最新成交</span>
           <span className="text-[11px] text-muted-foreground/80">近 {RECENT_TRADES_LIMIT} 笔</span>
@@ -126,7 +138,9 @@ export function OrderbookPanel() {
             <span className="text-right">时间</span>
           </div>
           <div className="space-y-0.5">
-            {visibleTrades.length === 0 ? (
+            {!visibleTrades.length && connecting ? (
+              <PanelSkeleton shape="table" label="正在加载逐笔成交" className="h-48" />
+            ) : visibleTrades.length === 0 ? (
               <div className="py-4 text-center text-[11px] text-muted-foreground/80">
                 等待实时逐笔成交推送...
               </div>

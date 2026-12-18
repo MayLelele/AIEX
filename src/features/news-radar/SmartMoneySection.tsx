@@ -1,3 +1,6 @@
+import { useWatchlistStore } from '@/shared/watchlist/watchlistStore';
+import { PanelSkeleton } from '@/shared/ui/PanelSkeleton';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { RefreshCw, Sparkles, TrendingDown, TrendingUp } from 'lucide-react';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import type { SymbolCode } from '@/shared/binance/types';
@@ -19,6 +22,8 @@ function formatCompactUsd(val: number): string {
 }
 
 export function SmartMoneySection({ onSignalPicked }: { onSignalPicked?: () => void }) {
+  const targets = useWatchlistStore(s => s.targets);
+  const follow = useWatchlistStore(s => s.followTarget);
   const traders = useSmartMoneyStore((s) => s.traders);
   const consensus = useSmartMoneyStore((s) => s.consensus);
   const loading = useSmartMoneyStore((s) => s.loading);
@@ -78,7 +83,7 @@ export function SmartMoneySection({ onSignalPicked }: { onSignalPicked?: () => v
             </span>
           )}
         </div>
-        <button
+        <GlassButton size="sm" pull={false}
           type="button"
           onClick={() => void fetchSmartMoney(true)}
           disabled={loading}
@@ -86,7 +91,7 @@ export function SmartMoneySection({ onSignalPicked }: { onSignalPicked?: () => v
           className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground cursor-pointer"
         >
           <RefreshCw className={cn('h-3 w-3', loading && 'animate-spin')} />
-        </button>
+        </GlassButton>
       </div>
 
       <div className="flex-1 overflow-y-auto">
@@ -94,7 +99,7 @@ export function SmartMoneySection({ onSignalPicked }: { onSignalPicked?: () => v
         <div className="space-y-2 border-b border-border bg-muted/25 p-2.5">
           <div className="flex items-center justify-between text-[10px] text-muted-foreground">
             <span>顶级地址实时持仓共识</span>
-            <span>点击同步至 AI 推演</span>
+            <span>点击查看 AI 推演</span>
           </div>
 
           {symbols.map((sym) => {
@@ -171,9 +176,7 @@ export function SmartMoneySection({ onSignalPicked }: { onSignalPicked?: () => v
 
         {/* 2. 月度盈利前排真实巨鲸持仓列表 */}
         {loading && traders.length === 0 ? (
-          <div className="py-10 text-center text-[11px] text-muted-foreground">
-            正在同步 Hyperliquid 月度盈利前排地址与链上持仓...
-          </div>
+          <PanelSkeleton shape="feed" label="正在加载聪明钱" className="h-80 max-h-full" />
         ) : error && traders.length === 0 ? (
           <div className="p-4 text-center text-[11px] text-sell">{error}</div>
         ) : (
@@ -189,6 +192,11 @@ export function SmartMoneySection({ onSignalPicked }: { onSignalPicked?: () => v
                       权益 {formatCompactUsd(trader.accountValue)}
                     </div>
                   </div>
+                  <button type="button" className="ml-auto cursor-pointer text-xs text-ai disabled:text-muted-foreground"
+                    disabled={targets.some(t => t.addressOrHandle.toLowerCase() === trader.address.toLowerCase())}
+                    onClick={() => follow({ name: trader.displayName, kind: 'SMART_MONEY', addressOrHandle: trader.address, monthRoiPct: trader.monthRoiPct, winRatePct: 0 })}>
+                    {targets.some(t => t.addressOrHandle.toLowerCase() === trader.address.toLowerCase()) ? '已关注' : '+ 关注'}
+                  </button>
                   <div className="shrink-0 text-right">
                     <div className="text-[11px] font-semibold text-buy">
                       +{formatCompactUsd(trader.monthPnl)}

@@ -1,12 +1,11 @@
 import type { CandleBar, SymbolCode } from '@/shared/binance/types';
 
 export type BacktestInterval = '15m' | '1h' | '4h';
-
 export interface HistoricalFundingPoint {
   fundingTime: number;
   fundingRate: number;
+  markPrice?: number;
 }
-
 export interface HistoricalDataset {
   symbol: SymbolCode;
   interval: BacktestInterval;
@@ -14,98 +13,113 @@ export interface HistoricalDataset {
   fundingRates: HistoricalFundingPoint[];
 }
 
-const INTERVAL_MS: Record<BacktestInterval, number> = {
-  '15m': 15 * 60_000,
-  '1h': 60 * 60_000,
-  '4h': 4 * 60 * 60_000,
-};
+export const WARMUP = 200;
+export const INTERVAL_MS = { '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
+export const closedBoundary = (interval: BacktestInterval) =>
+  Math.floor(Date.now() / INTERVAL_MS[interval]) * INTERVAL_MS[interval];
 
-async function fetchBinanceJson<T>(pathAndQuery: string): Promise<T> {
-  try {
-    const direct = await fetch(`https://fapi.binance.com${pathAndQuery}`, {
-      signal: AbortSignal.timeout(8000),
-    });
-    if (direct.ok) return (await direct.json()) as T;
-  } catch {
-    // fallback to local vite proxy
+async function request<T>(path: string, signal: AbortSignal): Promise<T> {
+  for (const base of ['/binance-fapi', 'https://fapi.binance.com']) {
+    try {
+      const response = await fetch(base + path, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!Array.isArray(data)) throw new Error('数据格式异常');
+      return data as T;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (base !== '/binance-fapi') throw error;
+    }
   }
-  const proxy = await fetch(`/binance-fapi${pathAndQuery}`, {
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!proxy.ok) throw new Error(`Binance API ${proxy.status}`);
-  return (await proxy.json()) as T;
+  throw new Error('行情源暂不可用');
 }
 
-/**
- * 分页拉取币安 U 本位永续合约真实历史 K 线与资金费率（无任何模拟数据）
- */
 export async function fetchBinanceHistoricalDataset(
   symbol: SymbolCode,
   interval: BacktestInterval,
   days: number,
-  onProgress?: (pct: number, label: string) => void
+  onProgress: (pct: number, label: string) => void,
+  signal: AbortSignal,
+  end = closedBoundary(interval)
 ): Promise<HistoricalDataset> {
-  const stepMs = INTERVAL_MS[interval];
-  const now = Date.now();
-  const startTime = now - days * 24 * 60 * 60_000;
-  const totalBarsNeeded = Math.ceil((now - startTime) / stepMs);
-  const maxBatches = Math.min(8, Math.ceil(totalBarsNeeded / 1000));
-
-  const allCandles: CandleBar[] = [];
-  let cursor = startTime;
-
-  for (let b = 0; b < maxBatches; b++) {
-    onProgress?.(
-      Math.round(((b + 0.5) / (maxBatches + 1)) * 100),
-      `拉取币安真实 K 线 (${b + 1}/${maxBatches})...`
-    );
-
-    const raw = await fetchBinanceJson<Array<Array<string | number>>>(
-      `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&startTime=${cursor}&limit=1000`
-    );
-    if (!Array.isArray(raw) || raw.length === 0) break;
-
-    for (const row of raw) {
-      const openTimeMs = Number(row[0]);
-      if (openTimeMs > now) continue;
-      allCandles.push({
-        time: Math.floor(openTimeMs / 1000),
-        open: parseFloat(String(row[1])),
-        high: parseFloat(String(row[2])),
-        low: parseFloat(String(row[3])),
-        close: parseFloat(String(row[4])),
-        volume: parseFloat(String(row[5])),
+  const step = INTERVAL_MS[interval];
+  const count = (days * 86400000) / step + WARMUP;
+  const start = end - count * step;
+  const pages = Math.ceil(count / 1000);
+  const candles: CandleBar[] = [];
+  let next = 0;
+  let done = 0;
+  async function readPages() {
+    while (next < pages) {
+      const offset = next++ * 1000;
+      const from = start + offset * step;
+      const limit = Math.min(count - offset, 1000);
+      const to = from + limit * step - 1;
+      const rows = await request<(string | number)[][]>(
+        `/fapi/v1/klines?symbol=${symbol}&interval=${interval}&startTime=${from}&endTime=${to}&limit=${limit}`,
+        signal
+      );
+      if (rows.length !== limit) throw new Error('历史 K 线数量不足，请重新加载');
+      rows.forEach((row, i) => {
+        const [time, open, high, low, close, volume] = row.slice(0, 6).map(Number);
+        if (
+          time !== from + i * step ||
+          ![open, high, low, close, volume].every(Number.isFinite) ||
+          low <= 0 ||
+          high < Math.max(open, close) ||
+          low > Math.min(open, close) ||
+          volume < 0
+        ) {
+          throw new Error('历史 K 线存在缺口或异常值，请重新加载');
+        }
+        candles[offset + i] = { time: time / 1000, open, high, low, close, volume };
       });
+      onProgress(Math.round((++done / pages) * 90), done === pages ? '核对资金费率' : '加载历史行情');
     }
-
-    const lastOpenMs = Number(raw[raw.length - 1][0]);
-    if (raw.length < 1000 || lastOpenMs + stepMs >= now) break;
-    cursor = lastOpenMs + stepMs;
   }
-
-  // 去重并按时间升序
-  const dedupMap = new Map<number, CandleBar>();
-  for (const c of allCandles) {
-    dedupMap.set(c.time, c);
+  async function readFunding() {
+    const rates: HistoricalFundingPoint[] = [];
+    let cursor = start + WARMUP * step - 86400000;
+    while (cursor < end) {
+      const rows = await request<{ fundingTime: number; fundingRate: string; markPrice?: string }[]>(
+        `/fapi/v1/fundingRate?symbol=${symbol}&startTime=${cursor}&endTime=${end - 1}&limit=1000`,
+        signal
+      );
+      for (const row of rows) {
+        const fundingTime = Number(row.fundingTime);
+        if (
+          !Number.isFinite(fundingTime) ||
+          fundingTime < cursor ||
+          fundingTime >= end ||
+          !row.fundingRate ||
+          !Number.isFinite(Number(row.fundingRate))
+        )
+          return [];
+        rates.push({
+          fundingTime,
+          fundingRate: Number(row.fundingRate),
+          markPrice: Number(row.markPrice) || undefined,
+        });
+        cursor = fundingTime + 1;
+      }
+      if (rows.length < 1000) break;
+    }
+    const maxGap = 9 * 3600000;
+    if (
+      !rates.length ||
+      rates[0].fundingTime > start + WARMUP * step ||
+      end - rates[rates.length - 1].fundingTime > maxGap ||
+      rates.some((r, i) => i > 0 && r.fundingTime - rates[i - 1].fundingTime > maxGap)
+    )
+      return [];
+    return rates;
   }
-  const candles = Array.from(dedupMap.values()).sort((a, b) => a.time - b.time);
-
-  onProgress?.(92, '拉取币安真实历史资金费率...');
-  let fundingRates: HistoricalFundingPoint[] = [];
-  try {
-    const rawFunding = await fetchBinanceJson<
-      Array<{ fundingTime: number; fundingRate: string }>
-    >(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${startTime}&limit=1000`);
-    fundingRates = rawFunding
-      .map((f) => ({
-        fundingTime: Number(f.fundingTime),
-        fundingRate: parseFloat(f.fundingRate) || 0,
-      }))
-      .sort((a, b) => a.fundingTime - b.fundingTime);
-  } catch {
-    fundingRates = [];
-  }
-
-  onProgress?.(100, '历史数据就绪');
+  const [fundingRates] = await Promise.all([
+    readFunding().catch(() => []),
+    ...Array.from({ length: Math.min(3, pages) }, readPages),
+  ]);
+  signal.throwIfAborted();
   return { symbol, interval, candles, fundingRates };
 }

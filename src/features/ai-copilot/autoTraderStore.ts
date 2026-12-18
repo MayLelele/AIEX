@@ -1,3 +1,5 @@
+import { usePaperStore } from '@/shared/paper-engine/paperStore';
+import { defaultGoal, goalStatus, validGoal, type TradingGoal } from './tradingGoal';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { SymbolCode } from '@/shared/binance/types';
@@ -7,7 +9,7 @@ export type RiskProfile = 'LOW' | 'MEDIUM' | 'HIGH';
 export interface AutoTraderConfig {
   /** 是否启用 🦅 宏观猎手（快讯 + 重大数据窗口盘面脉冲） */
   enableMacroHunter: boolean;
-  /** 是否启用 📈 K 线指标自主巡航（无新闻时定时扫描 BTC/ETH/SOL 15m K线+指标交给 AI 决策） */
+  /** 是否启用 📈 K 线指标自主巡航（无新闻时定时扫描 当前合约及 BTC/ETH/SOL 15m K线+指标交给 AI 决策） */
   enableTechScanner: boolean;
   /** 是否启用 🐋 Hyperliquid 聪明钱否决/加分门 */
   enableSmartMoney: boolean;
@@ -75,12 +77,15 @@ export const DEFAULT_AUTO_TRADER_CONFIG: AutoTraderConfig = {
 };
 
 interface AutoTraderState {
+  goalMode: boolean;
+  goal: TradingGoal;
+  configureGoal: (enabled: boolean, goal?: TradingGoal) => void;
   running: boolean;
   startedAt: number | null;
   lastTickAt: number | null;
   config: AutoTraderConfig;
   logs: AutoTraderLog[];
-  /** 已处理过的快讯去重键（按标题去重，避免 RSS 刷新后 id 变化导致重复下单） */
+  /** 信号去重记录。快讯使用标题与币种组合，旧版整条标题键继续生效。 */
   processedKeys: Record<string, number>;
   /** 各币种最近一次自动开仓时间（冷却计时） */
   lastTradeAt: Partial<Record<SymbolCode, number>>;
@@ -96,11 +101,18 @@ interface AutoTraderState {
   touchTick: () => void;
 }
 
-const MAX_LOGS = 60;
+const MAX_LOGS = 2_000;
 
 export const useAutoTraderStore = create<AutoTraderState>()(
   persist(
     (set, get) => ({
+      goalMode: false,
+      goal: defaultGoal,
+      configureGoal: (goalMode, goal = get().goal) => {
+        if (!validGoal(goal)) return;
+        if (get().running) get().stop('切换交易计划，已暂停原计划');
+        set({ goalMode, goal });
+      },
       running: false,
       startedAt: null,
       lastTickAt: null,
@@ -110,13 +122,32 @@ export const useAutoTraderStore = create<AutoTraderState>()(
       lastTradeAt: {},
 
       start: () => {
+        const state = get();
+        if (state.running) return;
+        if (state.goalMode) {
+          const status = goalStatus(state.goal, state.config, usePaperStore.getState());
+          if (status.reason) {
+            state.addLog({ level: 'RISK', message: status.reason + '，未启动目标交易' });
+            return;
+          }
+        }
         set({ running: true, startedAt: Date.now(), lastTickAt: null });
-        get().addLog({ level: 'INFO', message: '自动交易已启动，开始监听快讯与盘面信号' });
+        get().addLog({ level: 'INFO', message: state.goalMode
+          ? `目标交易已启动 · 今日净盈利目标 ${state.goal.profit} U，亏损上限 ${state.goal.loss} U，单笔上限 ${state.goal.perTrade} U`
+          : '自动交易已启动，开始监听快讯与盘面信号' });
       },
 
       stop: (reason) => {
         if (!get().running) return;
+        const state = get();
         set({ running: false, startedAt: null });
+        if (state.goalMode) {
+          const book = usePaperStore.getState();
+          const summary = goalStatus(state.goal, state.config, book, state.startedAt ?? Date.now());
+          const pending = book.openOrders.filter(o => o.goalExpiresAt !== undefined);
+          pending.forEach(o => book.cancelOrder(o.id));
+          state.addLog({ level: 'INFO', message: `目标复盘 · ${new Date(summary.start).toLocaleDateString()} AI 已实现 ${summary.net.toFixed(2)} / ${state.goal.profit} U，盈利 ${summary.wins} 笔、亏损 ${summary.losses} 笔，撤销 ${pending.length} 笔目标挂单，已有持仓保留` });
+        }
         get().addLog({
           level: reason ? 'RISK' : 'INFO',
           message: reason ?? '自动交易已手动停止',
@@ -162,6 +193,7 @@ export const useAutoTraderStore = create<AutoTraderState>()(
       name: 'ai-futures-auto-trader-v1',
       // 运行状态、快讯去重与冷却计时全部持久化：刷新页面后自动恢复运行，且不会对同一条快讯重复下单
       partialize: (s) => ({
+        goal: s.goal, goalMode: s.goalMode,
         running: s.running,
         startedAt: s.startedAt,
         config: s.config,
@@ -174,7 +206,10 @@ export const useAutoTraderStore = create<AutoTraderState>()(
         return {
           ...current,
           ...p,
+          goal: p?.goal && validGoal(p.goal) ? p.goal : defaultGoal,
+          running: !!p?.running && (!p.goalMode || (!!p.goal && validGoal(p.goal))),
           config: { ...DEFAULT_AUTO_TRADER_CONFIG, ...(p?.config ?? {}) },
+          logs: Array.isArray(p?.logs) ? p.logs.slice(0, MAX_LOGS) : current.logs,
         };
       },
       onRehydrateStorage: () => (state) => {

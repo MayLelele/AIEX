@@ -1,0 +1,1 @@
+export { MarketDataPage } from './MarketDataPage';

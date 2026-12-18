@@ -1,3 +1,4 @@
+import { usePositionSelection } from '@/shared/paper-engine/positionSelection';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -6,7 +7,7 @@ import {
   Bot,
   CheckCircle2,
   Clock,
-  Film,
+  ChartCandlestick,
   Flag,
   LocateFixed,
   Minus,
@@ -29,6 +30,7 @@ import {
   type TradeRecord,
 } from '@/shared/paper-engine/paperStore';
 import { TradeReplayModal } from './TradeReplayModal';
+import { AiEntryDetails } from './AiEntryDetails';
 
 interface TradeFlow {
   id: string;
@@ -68,6 +70,7 @@ interface GraphNode {
   dimmed?: boolean;
   pulsing?: boolean;
   tooltip?: string;
+  aiOpening?: TradeRecord;
   hasInput: boolean;
   hasOutput: boolean;
 }
@@ -122,6 +125,10 @@ function parseNote(note?: string, triggerTitle?: string): { tag?: string; text?:
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false });
 }
+
+const historyIndexTime = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
 
 function formatDuration(startMs: number, endMs: number): string {
   const sec = Math.max(0, Math.floor((endMs - startMs) / 1000));
@@ -480,6 +487,7 @@ function buildGraph(
       const nodeId = idx === 0 ? 'node-open' : `node-addon-${idx}`;
       const isAddon = idx > 0;
       const isLimitFilled = rec.note?.includes('限价触发');
+      const leverage = rec.leverage ?? (flow.openRecords.length === 1 ? flow.leverage : undefined);
 
       nodes.push({
         id: nodeId,
@@ -490,11 +498,12 @@ function buildGraph(
         kind: isAddon ? 'addon' : 'open',
         badge: isAddon
           ? `第 ${idx + 1} 次加仓`
-          : `${isLimitFilled ? '限价成交 · ' : ''}${isLong ? '开多' : '开空'}${flow.leverage ? ` ${flow.leverage}x` : ''}`,
+          : `${isLimitFilled ? '限价成交 · ' : ''}${isLong ? '开多' : '开空'}${leverage ? ` ${leverage}x` : ''}`,
         title: formatPrice(rec.price, flow.symbol),
         unit: 'USDT',
         subtitle: `数量 ${Number(rec.size.toFixed(6))} ${flow.symbol.replace('USDT', '')}`,
         meta: rec.source === 'AI_AGENT' ? 'AI 执行' : '手动执行',
+        aiOpening: rec.source === 'AI_AGENT' ? rec : undefined,
         time: formatTime(rec.timestamp),
         tone: sideTone,
         hasInput: prevNodeId !== null,
@@ -720,12 +729,15 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
 
   const [selectedFlowId, setSelectedFlowId] = useState<string | null>(null);
   const [replayOpen, setReplayOpen] = useState(false);
+  const [aiOpening, setAiOpening] = useState<TradeRecord | null>(null);
   const [zoomDisplay, setZoomDisplay] = useState(100);
   const [isDragging, setIsDragging] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  // 直接通过 ref 维护画布平移与缩放，拖拽全程 0 次 React 重渲染，60/120fps 跟手
+  const contentRef = useRef<HTMLDivElement>(null);
+  const viewFrame = useRef<number | null>(null);
+  // 视图变化合并到下一帧，避免触控板事件重复写入布局。
   const viewRef = useRef({ x: 0, y: 0, scale: 1 });
   const graphSizeRef = useRef({ width: 0, height: 0 });
   const dragRef = useRef<{
@@ -771,16 +783,32 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
     graphSizeRef.current = { width: graph.width, height: graph.height };
   }
 
-  const applyTransform = useCallback(() => {
-    const { x, y, scale } = viewRef.current;
-    if (stageRef.current) {
-      stageRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
-    }
-    if (viewportRef.current) {
-      const gridStep = 18 * scale;
-      viewportRef.current.style.backgroundSize = `${gridStep}px ${gridStep}px`;
-      viewportRef.current.style.backgroundPosition = `${x}px ${y}px`;
-    }
+  const updateViewport = useCallback(() => {
+    if (viewFrame.current !== null) return;
+    viewFrame.current = requestAnimationFrame(() => {
+      viewFrame.current = null;
+      const { x, y, scale } = viewRef.current;
+      const pixelRatio = window.devicePixelRatio || 1;
+      const left = Math.round(x * pixelRatio) / pixelRatio;
+      const top = Math.round(y * pixelRatio) / pixelRatio;
+
+      if (stageRef.current && contentRef.current) {
+        stageRef.current.style.left = `${left}px`;
+        stageRef.current.style.top = `${top}px`;
+        contentRef.current.style.zoom = String(scale);
+      }
+      if (viewportRef.current) {
+        const gridStep = 18 * scale;
+        viewportRef.current.style.backgroundSize = `${gridStep}px ${gridStep}px`;
+        viewportRef.current.style.backgroundPosition = `${left}px ${top}px`;
+      }
+      setZoomDisplay(Math.round(scale * 100));
+    });
+  }, []);
+
+  useEffect(() => () => {
+    if (viewFrame.current !== null) cancelAnimationFrame(viewFrame.current);
+    viewFrame.current = null;
   }, []);
 
   // 不依赖 graph 引用：行情更新时绝不会重触发居中，避免视图自动回中与拖拽闪跳
@@ -795,16 +823,14 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
     const x = Math.round((rect.width - width * fitScale) / 2);
     const y = Math.round((rect.height - height * fitScale) / 2);
     viewRef.current = { x, y, scale: fitScale };
-    setZoomDisplay(Math.round(fitScale * 100));
-    applyTransform();
-  }, [applyTransform]);
+    updateViewport();
+  }, [updateViewport]);
 
   // 仅在切换左侧交易链路（activeFlowId 变化）时自动居中一次
   const activeFlowId = activeFlow?.id ?? null;
   useEffect(() => {
     if (!activeFlowId) return;
-    const raf = requestAnimationFrame(() => resetView());
-    return () => cancelAnimationFrame(raf);
+    resetView();
   }, [activeFlowId, resetView]);
 
   const zoomAt = useCallback(
@@ -820,10 +846,9 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
         y: cy - (cy - y) * ratio,
         scale: nextScale,
       };
-      setZoomDisplay(Math.round(nextScale * 100));
-      applyTransform();
+      updateViewport();
     },
-    [applyTransform]
+    [updateViewport]
   );
 
   // Figma 同款触控板/滚轮手势：
@@ -843,12 +868,12 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
       } else {
         viewRef.current.x -= e.deltaX;
         viewRef.current.y -= e.deltaY;
-        applyTransform();
+        updateViewport();
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [zoomAt, applyTransform, activeFlowId]);
+  }, [zoomAt, updateViewport, activeFlowId]);
 
   if (flows.length === 0 || !activeFlow || !graph) {
     return (
@@ -927,7 +952,7 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
                   <span className="truncate max-w-[125px]">
                     {flow.triggerText ?? (flow.source === 'AI_AGENT' ? 'AI 策略' : '手动开仓')}
                   </span>
-                  <span>{formatTime(flow.latestTimestamp)}</span>
+                  <span className="shrink-0 whitespace-nowrap">{historyIndexTime.format(flow.latestTimestamp)}</span>
                 </div>
               </button>
             );
@@ -963,11 +988,11 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
             <button
               type="button"
               onClick={() => setReplayOpen(true)}
-              title="根据开仓到平仓的真实走势生成电影级动态回放（支持导出视频与 HTML）"
+              title="回看持仓期间的价格走势（支持导出视频与 HTML）"
               className="mr-2 inline-flex items-center gap-1 rounded-md bg-ai/15 px-2 py-1 text-[10px] font-medium text-ai ring-1 ring-ai/35 hover:bg-ai/25 transition-colors cursor-pointer"
             >
-              <Film className="h-3 w-3" />
-              <span>电影回放</span>
+              <ChartCandlestick className="h-3 w-3" />
+              <span>交易回放</span>
             </button>
             <span className="mr-1 hidden sm:inline">触控板/拖拽平移 · 捏合/⌘滚轮缩放</span>
             <button
@@ -998,7 +1023,7 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
           </div>
         </div>
 
-        {/* GPU 加速自由平移 + 缩放点阵无限画布 */}
+        {/* 交易节点画布 */}
         <div
           ref={viewportRef}
           onPointerDown={(e) => {
@@ -1018,7 +1043,7 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
             if (!dragRef.current.active || dragRef.current.pointerId !== e.pointerId) return;
             viewRef.current.x = dragRef.current.originX + (e.clientX - dragRef.current.startClientX);
             viewRef.current.y = dragRef.current.originY + (e.clientY - dragRef.current.startClientY);
-            applyTransform();
+            updateViewport();
           }}
           onPointerUp={(e) => {
             if (dragRef.current.pointerId !== e.pointerId) return;
@@ -1045,11 +1070,13 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
         >
           <div
             ref={stageRef}
-            className="absolute top-0 left-0 origin-top-left will-change-transform"
-            style={{ width: graph.width, height: graph.height }}
+            className="absolute top-0 left-0"
           >
+            {/* 布局缩放让浏览器重新绘制文字和 SVG，避免放大合成层位图。 */}
             <motion.div
               key={activeFlow.id}
+              ref={contentRef}
+              style={{ width: graph.width, height: graph.height }}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.16 }}
@@ -1231,7 +1258,20 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
                 </div>
 
                 {/* 节点底栏元数据 */}
-                {node.meta && (
+                {node.aiOpening ? (
+                  <button
+                    type="button"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={() => {
+                      if (!node.aiOpening) return;
+                      usePositionSelection.getState().selectEntry(node.aiOpening.id);
+                      setAiOpening(node.aiOpening);
+                    }}
+                    className="self-start rounded px-1 py-0.5 text-[10px] font-medium text-ai hover:bg-ai/10 focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    查看 AI 开仓依据
+                  </button>
+                ) : node.meta && (
                   <div className="truncate text-[9px] text-muted-foreground/80">{node.meta}</div>
                 )}
               </div>
@@ -1241,7 +1281,9 @@ export const TradeHistoryFlow = memo(function TradeHistoryFlow({
         </div>
       </div>
 
-      {/* 交易电影级回放与视频/HTML导出弹窗 */}
+      {aiOpening && <AiEntryDetails record={aiOpening} onClose={() => setAiOpening(null)} />}
+
+      {/* 交易回放与视频/HTML导出弹窗 */}
       <TradeReplayModal
         open={replayOpen}
         onClose={() => setReplayOpen(false)}

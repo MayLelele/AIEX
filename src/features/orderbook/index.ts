@@ -1,1 +1,1 @@
-export { OrderbookPanel } from './OrderbookPanel';
+export { OrderbookPanel, RecentTradesPanel } from './OrderbookPanel';

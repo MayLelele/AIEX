@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLocaleStore } from '@/shared/i18n/localeStore';
 import { useLayoutStore } from '@/shared/layout/layoutStore';
 import { useThemeStore } from '@/shared/theme/themeStore';
 
@@ -28,9 +29,12 @@ function readChartColors() {
   }
 
   return {
+    mode: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
     background: color('--card', '#131519'),
     border: color('--border', '#22262c'),
     text: color('--muted-foreground', '#848e9c'),
+    ai: color('--ai', '#89a8ef'),
+    warning: color('--warning', '#e6b54b'),
     buy: color('--buy', '#0ecb81'),
     sell: color('--sell', '#f6465d'),
   };
@@ -39,16 +43,13 @@ function readChartColors() {
 export type ChartColors = ReturnType<typeof readChartColors>;
 
 function useChartColors() {
-  const { baseL, baseC, baseH, contrast } = useThemeStore((s) => s.tokens);
+  const tokens = useThemeStore((s) => s.tokens);
   const [colors, setColors] = useState(readChartColors);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const next = readChartColors();
-      setColors((current) => Object.values(current).join() === Object.values(next).join() ? current : next);
-    }, 360);
-    return () => clearTimeout(timer);
-  }, [baseL, baseC, baseH, contrast]);
+  useLayoutEffect(() => {
+    const next = readChartColors();
+    setColors(current => Object.values(current).join() === Object.values(next).join() ? current : next);
+  }, [tokens]);
 
   return colors;
 }
@@ -101,13 +102,14 @@ function useResumeChart(reload: () => void) {
   }, [reload]);
 }
 
-export function useTradingViewChart(symbol: string, interval: string, showDrawingTools: boolean) {
+export function useTradingViewChart(symbol: string, interval: string, enabled: boolean) {
   const hostRef = useRef<HTMLDivElement>(null);
   const onMessageRef = useRef<((event: MessageEvent) => void) | null>(null);
   const nextRetry = useRef(INITIAL_RETRY_MS);
   const [status, setStatus] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const [reloadNonce, setReloadNonce] = useState(0);
   const colors = useChartColors();
+  const locale = useLocaleStore((state) => state.locale);
   const reload = useCallback(() => setReloadNonce((nonce) => nonce + 1), []);
   useResumeChart(reload);
 
@@ -120,7 +122,7 @@ export function useTradingViewChart(symbol: string, interval: string, showDrawin
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!showDrawingTools || !host) {
+    if (!enabled || !host) {
       setStatus('loading');
       return;
     }
@@ -179,15 +181,15 @@ export function useTradingViewChart(symbol: string, interval: string, showDrawin
       symbol,
       interval,
       timezone: 'Asia/Shanghai',
-      theme: 'dark',
+      theme: colors.mode,
       style: '1',
-      locale: 'zh_CN',
+      locale: locale === 'en' ? 'en' : 'zh_CN',
       backgroundColor: colors.background,
       gridColor: `${colors.border}8c`,
       allow_symbol_change: false,
       hide_top_toolbar: true,
       hide_legend: false,
-      hide_side_toolbar: !showDrawingTools,
+      hide_side_toolbar: true,
       save_image: false,
       calendar: false,
       support_host: 'https://www.tradingview.com',
@@ -205,7 +207,7 @@ export function useTradingViewChart(symbol: string, interval: string, showDrawin
       onMessageRef.current = null;
       container.remove();
     };
-  }, [symbol, interval, showDrawingTools, colors, reload, reloadNonce]);
+  }, [symbol, interval, enabled, colors, locale, reload, reloadNonce]);
 
-  return { hostRef, colors, status, reload };
+  return { hostRef, colors, status };
 }

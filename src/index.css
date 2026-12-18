@@ -72,6 +72,14 @@ html[data-theme-transition="on"] *::after {
   --ai-foreground: #0b0d10;
 }
 
+:root:not(.dark) {
+  --buy: #08764e;
+  --sell: #be2944;
+  --warning: #805507;
+  --buy-foreground: #ffffff;
+  --warning-foreground: #ffffff;
+}
+
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -124,6 +132,21 @@ html[data-theme-transition="on"] *::after {
   }
 }
 
+html[data-input-modality="pointer"][data-pointer-outlines="off"] :focus-visible {
+  outline: none;
+  --tw-ring-color: transparent;
+  --tw-ring-offset-color: transparent;
+}
+
+html[data-input-modality="pointer"][data-pointer-outlines="off"] :is(input, textarea, select):focus-visible {
+  --tw-ring-color: var(--border);
+}
+
+html[data-input-modality="pointer"][data-pointer-outlines="on"] :is(button, a[href], [role="separator"]):focus {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
 /* 金融数字等宽对齐，防止价格跳动时布局抖动 */
 .font-tabular {
   font-variant-numeric: tabular-nums;
@@ -160,4 +183,148 @@ html[data-theme-transition="on"] *::after {
 
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--muted-foreground) 45%, transparent);
+}
+
+.dark .workspace-shell {
+  background-color: color-mix(in srgb, var(--background) 68%, var(--card));
+}
+
+
+@layer components {
+  [data-draggable-dialog] {
+    --dialog-limit-x: max(0px, calc(50dvw - 50% - 8px));
+    --dialog-limit-y: max(0px, calc(50dvh - 50% - 8px));
+    translate:
+      clamp(calc(-1 * var(--dialog-limit-x)), var(--dialog-x, 0px), var(--dialog-limit-x))
+      clamp(calc(-1 * var(--dialog-limit-y)), var(--dialog-y, 0px), var(--dialog-limit-y));
+    box-shadow:
+      0 24px 72px color-mix(in srgb, var(--background) 82%, transparent),
+      0 6px 20px color-mix(in srgb, var(--background) 58%, transparent);
+  }
+
+  [data-dialog-drag-handle] {
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+  }
+
+  [data-dialog-drag-handle]:active {
+    cursor: grabbing;
+  }
+
+  /* 悬浮菜单立体投影：在暗色/浅色主题下均与底层面板清晰分离 */
+  .layout-popover-shadow {
+    box-shadow:
+      0 24px 60px -6px color-mix(in srgb, var(--background) 96%, transparent),
+      0 10px 26px -4px color-mix(in srgb, var(--background) 82%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--foreground) 9%, transparent),
+      inset 0 1px 0 0 color-mix(in srgb, var(--foreground) 8%, transparent);
+  }
+  :root:not(.dark) .layout-popover-shadow {
+    box-shadow:
+      0 20px 48px -10px color-mix(in srgb, var(--foreground) 22%, transparent),
+      0 8px 18px -6px color-mix(in srgb, var(--foreground) 14%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+  }
+
+  /* 纯 GPU 合成层动画（仅 transform + opacity），不受主线程高频行情刷新影响 */
+  @keyframes reset-layout-in {
+    from {
+      opacity: 0;
+      transform: translate3d(-6px, 0, 0) scale(0.72) rotate(-75deg);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+    }
+  }
+  .reset-layout-enter {
+    animation: reset-layout-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    will-change: transform, opacity;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .reset-layout-enter {
+      animation: none;
+    }
+  }
+}
+
+/* 拖拽布局模块期间全局锁定抓手指针，避免经过图表或分隔线时指针样式闪烁变化 */
+html[data-desk-dragging="true"],
+html[data-desk-dragging="true"] * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+/* Gemini 风格 AI 助手首次打开流光与星芒入场动效（纯 GPU 合成层） */
+@keyframes ai-spark-bloom {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-45deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.08) rotate(8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes ai-shimmer-sweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(200%, 0, 0);
+  }
+}
+@keyframes ai-card-fade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.ai-spark-bloom {
+  animation: ai-spark-bloom 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ai-shimmer-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 50%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--ai) 65%, transparent),
+    color-mix(in srgb, var(--buy) 50%, transparent),
+    transparent
+  );
+  animation: ai-shimmer-sweep 1.2s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+}
+.ai-card-fade {
+  animation: ai-card-fade 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-spark-bloom,
+  .ai-shimmer-bar::after,
+  .ai-card-fade {
+    animation: none;
+  }
+}
+
+/* Give small market labels and negative returns more contrast on both presets. */
+.market-rail {
+  --muted-foreground: color-mix(in srgb, var(--foreground) 68%, var(--card));
+  --sell: lch(42% 57 24);
+  --buy: lch(42% 40 164);
+}
+.dark .market-rail {
+  --muted-foreground: color-mix(in srgb, var(--foreground) 72%, var(--card));
+  --sell: lch(66% 62 21);
+  --buy: lch(76% 54 165);
 }

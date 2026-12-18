@@ -1,6 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { PanelSkeleton } from '@/shared/ui/PanelSkeleton';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AreaSeries,
+  BarSeries,
   CandlestickSeries,
   ColorType,
   createChart,
@@ -13,15 +16,31 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { useMarketStore } from '@/shared/binance/marketStore';
-import { fetchBinanceCandles, type BinanceChartInterval } from '@/shared/binance/publicRest';
-import type { CandleBar, SymbolCode } from '@/shared/binance/types';
+import { subscribeChartCandles as subscribeCandles } from './chartCache';
+import type { BinanceChartInterval } from '@/shared/binance/publicRest';
+import type { CandleBar } from '@/shared/binance/types';
+import { BTC_DISPLAY_DIGITS, cn } from '@/shared/lib/cn';
 import type { ChartColors } from './useTradingViewChart';
 
-export type ChartStyle = 'candles' | 'area';
+import { usePaperStore } from '@/shared/paper-engine/paperStore';
+import { useMarkSettings } from './markSettings';
+import { positionPrimitive } from './positionLevels';
+import type { LabelBand } from './priceLabelLayout';
 
-const POLL_INTERVAL_MS = 30_000;
-const BAR_LIMIT = 200;
-const candleCache = new Map<string, CandleBar[]>();
+export type ChartStyle = 'candles' | 'area' | 'line' | 'hollow' | 'bars' | 'step' | 'smooth';
+
+export interface Surface {
+  chart: IChartApi;
+  series: ISeriesApi<'Candlestick'>;
+  positionLabelBands?: (height: number, width: number) => (LabelBand & { right: number })[];
+}
+interface StudioSource {
+  bars: readonly CandleBar[];
+  replay: boolean;
+  volume: boolean;
+  overlay: (surface: Surface) => ReactNode;
+}
+
 const axisTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -31,34 +50,56 @@ const axisClock = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
+function getPricePrecision(symbol: string, lastClose?: number): number {
+  if (symbol === 'BTCUSDT') return BTC_DISPLAY_DIGITS;
+  if (symbol === 'ETHUSDT' || symbol === 'BNBUSDT' || symbol === 'SOLUSDT' || symbol === 'AVAXUSDT') {
+    return 2;
+  }
+  if (symbol === 'LINKUSDT' || symbol === 'SUIUSDT' || symbol === 'UNIUSDT') return 3;
+  if (symbol === 'XRPUSDT' || symbol === 'ADAUSDT' || symbol === 'DOGEUSDT') return 4;
+  if (lastClose !== undefined && lastClose > 0) {
+    if (lastClose >= 1000) return 1;
+    if (lastClose >= 10) return 2;
+    if (lastClose >= 1) return 3;
+    return 4;
+  }
+  return 2;
+}
+
 export function BinanceChart({
-  symbol, interval, chartStyle, active, colors, refreshNonce, resetNonce, onRetry,
+  symbol, interval, chartStyle, active, colors, studio,
 }: {
-  symbol: SymbolCode;
+  symbol: string;
   interval: BinanceChartInterval;
   chartStyle: ChartStyle;
   active: boolean;
   colors: ChartColors;
-  refreshNonce: number;
-  resetNonce: number;
-  onRetry: () => void;
+  studio?: StudioSource;
 }) {
+  const managed = !!studio;
+  const external = studio?.bars;
+  const replay = !!studio?.replay;
+  const volume = studio?.volume ?? true;
+  const [surface, setSurface] = useState<Surface>();
+  const colorsRef = useRef(colors);
+  const currentBars = useRef<readonly CandleBar[]>([]);
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const barRef = useRef<ISeriesApi<'Bar'> | null>(null);
   const areaRef = useRef<ISeriesApi<'Area'> | null>(null);
   const volumeRef = useRef<ISeriesApi<'Histogram'> | null>(null);
-  const shown = useRef<{ symbol: SymbolCode; interval: BinanceChartInterval } | null>(null);
+  const shown = useRef<{ symbol: string; interval: BinanceChartInterval } | null>(null);
   const [displayed, setDisplayed] = useState(shown.current);
-  const key = `${symbol}:${interval}`;
-  const requested = useRef(key);
-  const [status, setStatus] = useState<'loading' | 'available' | 'stale' | 'unavailable'>('loading');
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [status, setStatus] = useState<'loading' | 'available' | 'stale' | 'unavailable' | 'syncing' | 'gap'>('loading');
 
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const chart = createChart(host, {
       autoSize: true,
+      ...(managed && { crosshair: { mode: 0 } }),
       layout: { attributionLogo: true },
       timeScale: {
         timeVisible: true,
@@ -76,6 +117,7 @@ export function BinanceChart({
     seriesRef.current = chart.addSeries(CandlestickSeries, {
       borderVisible: false,
     });
+    barRef.current = chart.addSeries(BarSeries, { visible:false, thinBars:false });
     areaRef.current = chart.addSeries(AreaSeries, {
       lineType: LineType.Curved,
       lineWidth: 2,
@@ -88,209 +130,290 @@ export function BinanceChart({
     volumeRef.current.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
     seriesRef.current.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.23 } });
     areaRef.current.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.23 } });
+    if (managed) setSurface({ chart, series: seriesRef.current });
     return () => {
-      chart.remove();
+      // Let descendant drawings detach before Lightweight Charts tears down its panes.
+      if (managed) queueMicrotask(() => chart.remove());
+      else chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
+      barRef.current = null;
       areaRef.current = null;
       volumeRef.current = null;
       shown.current = null;
     };
-  }, []);
+  }, [managed]);
+
+  useLayoutEffect(() => {
+    volumeRef.current?.applyOptions({ visible: volume, lastValueVisible: false, priceLineVisible: false });
+    seriesRef.current?.priceScale().applyOptions({ scaleMargins: { top: managed ? 0.14 : 0.06, bottom: volume ? 0.23 : 0.08 } });
+  }, [managed, volume]);
 
   useEffect(() => {
-    const showCandles = chartStyle === 'candles';
+    const showBars = chartStyle === 'bars';
+    barRef.current?.applyOptions({ visible: showBars, lastValueVisible: showBars, priceLineVisible: showBars });
+    const showCandles = chartStyle === 'candles' || chartStyle === 'hollow';
     seriesRef.current?.applyOptions({
       visible: showCandles,
       lastValueVisible: showCandles,
       priceLineVisible: showCandles,
     });
     areaRef.current?.applyOptions({
-      visible: !showCandles,
-      lastValueVisible: !showCandles,
-      priceLineVisible: !showCandles,
+      visible: !showCandles && !showBars,
+      lastValueVisible: !showCandles && !showBars,
+      priceLineVisible: !showCandles && !showBars,
     });
   }, [chartStyle]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    colorsRef.current = colors;
     chartRef.current?.applyOptions({
-      layout: { background: { type: ColorType.Solid, color: colors.background }, textColor: colors.text },
-      grid: { vertLines: { color: colors.border }, horzLines: { color: colors.border } },
+      layout: {
+        background: { type: ColorType.Solid, color: colors.background }, textColor: colors.text,
+        panes: { enableResize: true, separatorColor: colors.border, separatorHoverColor: `${colors.text}24` },
+      },
+      grid: { vertLines: { color: managed ? colors.border+'48' : colors.border }, horzLines: { color: managed ? colors.border+'75' : colors.border } },
       rightPriceScale: { borderColor: colors.border },
       timeScale: { borderColor: colors.border },
     });
     seriesRef.current?.applyOptions({
-      upColor: colors.buy, wickUpColor: colors.buy,
+      upColor: chartStyle==='hollow'?'transparent':colors.buy, wickUpColor: colors.buy,
+      borderVisible:chartStyle==='hollow', borderUpColor:colors.buy, borderDownColor:colors.sell,
       downColor: colors.sell, wickDownColor: colors.sell,
     });
     areaRef.current?.applyOptions({
-      lineColor: colors.buy,
-      topColor: `${colors.buy}42`,
+      lineColor: managed ? colors.ai : colors.buy, lineType: chartStyle === 'step' ? LineType.WithSteps : chartStyle === 'line' ? LineType.Simple : LineType.Curved,
+      topColor: (managed ? colors.ai : colors.buy) + (chartStyle === 'area' ? '42' : '00'),
       bottomColor: `${colors.buy}00`,
     });
-  }, [colors]);
+    barRef.current?.applyOptions({upColor:colors.buy,downColor:colors.sell});
+    volumeRef.current?.setData(currentBars.current.map(bar => toVolume(bar, colorsRef.current)));
+  }, [colors, chartStyle, managed]);
+
+  const lines=useMarkSettings(s=>s.lines);
+  const positions=usePaperStore(s=>s.positions);
+
+  const positionSeries = chartStyle === 'bars' ? barRef.current
+    : chartStyle === 'candles' || chartStyle === 'hollow' ? seriesRef.current : areaRef.current;
+  const positionsOverlay = useMemo(() => {
+    if (!positionSeries || replay || displayed?.symbol !== symbol || !Object.values(lines).some(Boolean)) return;
+    const matching = positions.filter(pos => pos.symbol === symbol);
+    if (matching.length) return positionPrimitive(matching, lines, colors, price => positionSeries.priceToCoordinate(price));
+  }, [positions, lines, displayed?.symbol, symbol, colors, positionSeries, replay]);
+
+  useLayoutEffect(() => {
+    if (!positionsOverlay || !positionSeries) return;
+    const series = positionSeries;
+    const primitive = positionsOverlay;
+    series.attachPrimitive(primitive);
+    return () => {
+      if (chartRef.current) series.detachPrimitive(primitive);
+    };
+  }, [positionsOverlay, positionSeries]);
+
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const menuRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    chartRef.current?.timeScale().fitContent();
-  }, [resetNonce]);
+    if (!menu) return;
+    menuRef.current?.focus({ preventScroll: true });
+    function dismiss(event: PointerEvent) {
+      if (!menuRef.current?.contains(event.target as Node)) setMenu(null);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMenu(null);
+    }
+    window.addEventListener('pointerdown', dismiss, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', dismiss, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
 
-  function drawBars(bars: CandleBar[]) {
-    const precision = symbol === 'BTCUSDT' ? 1 : symbol === 'ETHUSDT' ? 2 : 3;
-    const changed = shown.current?.symbol !== symbol || shown.current?.interval !== interval;
-    const priceFormat = { type: 'price' as const, precision, minMove: 10 ** -precision };
-    seriesRef.current?.applyOptions({ priceFormat });
-    areaRef.current?.applyOptions({ priceFormat });
-    chartRef.current?.timeScale().applyOptions({ timeVisible: interval !== '1d' });
-    seriesRef.current?.setData(bars.map((bar) => ({ ...bar, time: bar.time as UTCTimestamp })));
-    areaRef.current?.setData(bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.close })));
-    volumeRef.current?.setData(bars.map((bar) => toVolume(bar, colors)));
-    if (changed) {
-      const current = { symbol, interval };
-      shown.current = current;
-      setDisplayed(current);
-      chartRef.current?.timeScale().fitContent();
+  function restoreView() {
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.priceScale('right').setAutoScale(true);
+    const count = currentBars.current.length;
+    if (count < 40) {
+      chart.timeScale().setVisibleLogicalRange({ from: count - 45, to: count + 3 });
+    } else if (managed) {
+      const width = chart.timeScale().width() || hostRef.current?.clientWidth || 700;
+      const visible = Math.max(40,Math.min(count, Math.round(width/5)));
+      chart.timeScale().setVisibleLogicalRange({ from: count-visible, to: count+4 });
+    } else {
+      chart.timeScale().fitContent();
     }
   }
 
+  const waitingForHistory = useRef(false);
+  function drawBars(bars: readonly CandleBar[]) {
+    const precision = getPricePrecision(symbol, bars.at(-1)?.close);
+    const changed = shown.current?.symbol !== symbol || shown.current?.interval !== interval;
+    const priceFormat = { type: 'price' as const, precision, minMove: 10 ** -precision };
+    seriesRef.current?.applyOptions({ priceFormat });
+    barRef.current?.applyOptions({ priceFormat });
+    areaRef.current?.applyOptions({ priceFormat });
+    chartRef.current?.timeScale().applyOptions({ timeVisible: interval !== '1d' });
+    const ohlc = bars.map((bar) => ({ ...bar, time: bar.time as UTCTimestamp }));
+    seriesRef.current?.setData(ohlc);
+    barRef.current?.setData(ohlc);
+    areaRef.current?.setData(bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.close })));
+    volumeRef.current?.setData(bars.map((bar) => toVolume(bar, colorsRef.current)));
+    if (changed || (waitingForHistory.current && bars.length >= 40)) {
+      waitingForHistory.current = bars.length < 40;
+      const current = { symbol, interval };
+      shown.current = current;
+      setDisplayed(current);
+      restoreView();
+    }
+  }
+
+  const wasReplay = useRef(false);
   useLayoutEffect(() => {
-    requested.current = key;
-    const cached = candleCache.get(key);
-    if (cached) {
-      drawBars(cached);
-      setStatus('available');
+    if (!external || !external.length) return;
+    const previous = currentBars.current;
+    if (previous === external) return;
+    currentBars.current = external;
+    const last = external[external.length-1];
+    // Historical corrections and seeks require a full snapshot. Live ticks share earlier bars.
+    if (previous.length === external.length && last.time === previous.at(-1)?.time &&
+      previous[0] === external[0] && shown.current?.symbol === symbol && shown.current.interval === interval) {
+      seriesRef.current?.update({ ...last, time: last.time as UTCTimestamp });
+      barRef.current?.update({ ...last, time: last.time as UTCTimestamp });
+      areaRef.current?.update({ time: last.time as UTCTimestamp, value: last.close });
+      volumeRef.current?.update(toVolume(last, colorsRef.current));
     } else {
-      setStatus('loading');
-      if (shown.current && shown.current.symbol !== symbol) {
-        seriesRef.current?.setData([]);
-        areaRef.current?.setData([]);
-        volumeRef.current?.setData([]);
-        shown.current = null;
-        setDisplayed(null);
-      }
+      drawBars(external);
+      if (wasReplay.current !== replay || (replay && external.length !== previous.length+1)) restoreView();
     }
-  }, [key, colors]);
+    wasReplay.current = replay;
+  }, [external, replay, interval, symbol]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setMenu(null);
+    if (managed) return;
     if (!active) return;
-    const controller = new AbortController();
-    let pending = false;
-    let socket: WebSocket | undefined;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const incoming = new Map<number, CandleBar>();
+    setStatus('loading');
+    // 切换周期时暂留同币种的旧图。切换币种时先清空，避免错配持仓线。
+    if (shown.current && shown.current.symbol !== symbol) {
+      currentBars.current = [];
+      seriesRef.current?.setData([]);
+      barRef.current?.setData([]);
+      areaRef.current?.setData([]);
+      volumeRef.current?.setData([]);
+      shown.current = null;
+      setDisplayed(null);
+    }
 
-    function update(event: MessageEvent) {
-      if (controller.signal.aborted || requested.current !== key) return;
+    let disposed = false;
+    let frame: number | undefined;
+    let pending: readonly CandleBar[] | undefined;
+    let pendingTime: number | undefined;
+    let redraw = false;
+    function paint() {
+      frame = undefined;
+      const bars = pending;
+      pending = undefined;
+      const bar = bars?.at(-1);
+      if (disposed || !bars || !bar) return;
       try {
-        const kline = JSON.parse(event.data)?.k;
-        if (kline?.s !== symbol || kline.i !== interval) return;
-        const bar: CandleBar = {
-          time: Math.floor(Number(kline.t) / 1000),
-          open: Number(kline.o), high: Number(kline.h), low: Number(kline.l),
-          close: Number(kline.c), volume: Number(kline.v),
-        };
-        if (!Object.values(bar).every(Number.isFinite)) return;
-        if (pending) incoming.set(bar.time, bar);
-        const bars = candleCache.get(key);
-        const previous = bars?.at(-1);
-        if (!bars || !previous || bar.time < previous.time) return;
-        if (bar.time === previous.time) bars[bars.length - 1] = bar;
-        else {
-          bars.push(bar);
-          if (bars.length > BAR_LIMIT) bars.shift();
+        if (redraw || shown.current?.symbol !== symbol || shown.current.interval !== interval) {
+          drawBars(bars);
+          redraw = false;
+        } else {
+          seriesRef.current?.update({ ...bar, time: bar.time as UTCTimestamp });
+          barRef.current?.update({ ...bar, time: bar.time as UTCTimestamp });
+          areaRef.current?.update({ time: bar.time as UTCTimestamp, value: bar.close });
+          volumeRef.current?.update(toVolume(bar, colorsRef.current));
         }
-        seriesRef.current?.update({ ...bar, time: bar.time as UTCTimestamp });
-        areaRef.current?.update({ time: bar.time as UTCTimestamp, value: bar.close });
-        volumeRef.current?.update(toVolume(bar, colors));
-        setStatus('available');
       } catch {
-        // 忽略无法解析的行情帧。
+        redraw = true;
+        setStatus(shown.current ? 'stale' : 'unavailable');
       }
     }
 
-    function connect() {
-      if (document.hidden || !navigator.onLine || socket || controller.signal.aborted) return;
-      socket = new WebSocket(`wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}@kline_${interval}`);
-      socket.onmessage = update;
-      socket.onopen = () => void refresh();
-      socket.onerror = () => socket?.close();
-      socket.onclose = () => {
-        socket = undefined;
-        retry = setTimeout(connect, 3000);
-      };
-    }
-
-    async function refresh() {
-      if (pending || document.hidden) return;
-      pending = true;
-      incoming.clear();
-      try {
-        const bars = await fetchBinanceCandles(symbol, interval, BAR_LIMIT, controller.signal);
-        if (controller.signal.aborted || requested.current !== key) return;
-        const merged = new Map(bars.map((bar) => [bar.time, bar]));
-        for (const [time, bar] of incoming) merged.set(time, bar);
-        const latest = Array.from(merged.values()).sort((a, b) => a.time - b.time).slice(-BAR_LIMIT);
-        candleCache.set(key, latest);
-        drawBars(latest);
-        setStatus('available');
-      } catch {
-        if (controller.signal.aborted || requested.current !== key) return;
-        const market = useMarketStore.getState();
-        if (!candleCache.has(key) && interval === '1m' && market.activeSymbol === symbol && market.candles.length > 0) {
-          const snapshot = [...market.candles];
-          candleCache.set(key, snapshot);
-          drawBars(snapshot);
+    const unsubscribe = subscribeCandles(symbol, interval, (bars, kind) => {
+      if (disposed) return;
+      currentBars.current = bars;
+      if (kind !== 'update') {
+        setStatus(kind === 'snapshot' ? 'available' : kind);
+        if (bars.length) {
+          if (frame !== undefined) cancelAnimationFrame(frame);
+          pending = bars;
+          redraw = true;
+          paint();
         }
-        setStatus(shown.current?.symbol === symbol ? 'stale' : 'unavailable');
-      } finally {
-        pending = false;
+        return;
       }
-    }
 
-    function resume() {
-      clearTimeout(retry);
-      connect();
-      void refresh();
-    }
-
-    resume();
-    const timer = setInterval(resume, POLL_INTERVAL_MS);
-    window.addEventListener('online', resume);
-    document.addEventListener('visibilitychange', resume);
+      // 仅合并绘制，撮合逐笔执行。若两帧间跨过多根 K 线，重绘整个序列。
+      const time = bars.at(-1)?.time;
+      if (pending && pendingTime !== time) redraw = true;
+      pendingTime = time;
+      pending = bars;
+      if (frame === undefined) frame = requestAnimationFrame(paint);
+    });
     return () => {
-      controller.abort();
-      clearInterval(timer);
-      clearTimeout(retry);
-      if (socket) {
-        socket.onclose = null;
-        socket.close();
-      }
-      window.removeEventListener('online', resume);
-      document.removeEventListener('visibilitychange', resume);
+      disposed = true;
+      unsubscribe();
+      if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [active, key, symbol, interval, colors, refreshNonce]);
+  }, [active, symbol, interval, retryNonce, managed]);
+
+  function retry() {
+    useMarketStore.getState().triggerReconnect();
+    setRetryNonce((nonce) => nonce + 1);
+  }
 
   const changing = displayed?.symbol === symbol && displayed.interval !== interval;
+  const failed = status === 'unavailable' || status === 'stale';
+  let notice = '';
+  if (status === 'gap') notice = '逐笔成交未能完整补齐，已继续监控新成交，历史触发可能遗漏';
+  else if (status === 'syncing') notice = '正在补齐逐笔成交…';
+  else if (failed) notice = displayed ? '行情暂不可用，显示上次 K 线' : '暂时无法获取 K 线数据';
+  else if (!displayed) notice = '正在加载币安 K 线…';
+  else if (changing) notice = `正在切换到 ${interval}…`;
+
   return (
     <div className="absolute inset-0 bg-card">
-      <div ref={hostRef} className="absolute inset-0" />
-      {!displayed && (status === 'loading' || status === 'unavailable') && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card/90 px-4 text-center text-xs text-muted-foreground">
-          <p role="status">{status === 'loading' ? '正在加载币安 K 线…' : '暂时无法获取 K 线数据'}</p>
-          {status === 'unavailable' && (
-            <button type="button" onClick={onRetry} className="cursor-pointer rounded-md border border-border bg-secondary px-3 py-1.5 text-foreground hover:bg-accent">
-              重试图表
-            </button>
-          )}
-        </div>
+      <div ref={hostRef} className="absolute inset-0" onContextMenu={event => {
+        event.preventDefault();
+        if (!displayed) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        setMenu({
+          x: Math.max(0, Math.min(event.clientX - rect.left, rect.width - 144)),
+          y: Math.max(0, Math.min(event.clientY - rect.top, rect.height - 40)),
+        });
+      }} />
+      {surface && studio?.overlay({ ...surface, positionLabelBands: positionsOverlay?.labelBands })}
+      {menu && (
+        <GlassButton size="sm" pull={false}
+          type="button"
+          ref={menuRef}
+          style={{ left: menu.x, top: menu.y }}
+          className="absolute z-10 h-10 w-36 cursor-pointer rounded-md border border-border bg-popover px-3 text-left text-xs text-foreground shadow-lg hover:bg-accent"
+          onClick={() => { restoreView(); setMenu(null); }}
+        >
+          恢复默认缩放
+        </GlassButton>
       )}
-      {displayed && (changing || status === 'stale') && (
-        <div className="absolute top-2 left-2 flex items-center gap-2 rounded-md border border-border bg-popover px-2 py-1 text-xs text-muted-foreground">
-          <span role="status">
-            {changing
-              ? `显示 ${displayed.interval} · ${status === 'stale' ? `${interval} 加载失败` : `正在切换到 ${interval}…`}`
-              : '连接中断 · 显示上次 K 线'}
-          </span>
-          {status === 'stale' && <button type="button" onClick={onRetry} className="cursor-pointer text-foreground hover:underline">重试</button>}
+      {!managed && !displayed && !failed && <PanelSkeleton shape="chart" label="正在加载 K 线" className="absolute inset-0 z-[9] bg-card" />}
+      {!managed && notice && (
+        <div className={cn(
+          'absolute z-10 flex items-center gap-2 text-xs text-muted-foreground',
+          displayed
+            ? 'bottom-7 right-16 max-w-[80%] rounded-md border border-border bg-popover px-2 py-1'
+            : 'inset-0 flex-col justify-center bg-card/90 px-4 text-center',
+          status === 'gap' && 'text-warning',
+        )}>
+          <span role="status">{changing && '显示 ' + displayed.interval + ' · '}{notice}</span>
+          {failed && (
+            <GlassButton size="sm" pull={false} type="button" onClick={retry} className="shrink-0 cursor-pointer rounded-md border border-border bg-secondary px-3 py-1.5 text-foreground hover:bg-accent">
+              重试
+            </GlassButton>
+          )}
         </div>
       )}
     </div>

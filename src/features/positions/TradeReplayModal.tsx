@@ -1,5 +1,8 @@
+import { useDialogDrag } from '@/shared/ui/useDialogDrag';
+import { useLocaleStore } from '@/shared/i18n/localeStore';
 import { useEffect, useRef, useState } from 'react';
-import { Code2, Film, Loader2, RotateCcw, Video, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Code2, ChartCandlestick, Loader2, Pause, Play, RotateCcw, Video, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { SymbolCode } from '@/shared/binance/types';
 import { cn, formatPrice, formatSignedUsd } from '@/shared/lib/cn';
@@ -13,6 +16,7 @@ import {
   playReplay,
   recordReplayVideo,
   REPLAY_DURATION_MS,
+  REPLAY_TRACE_END,
   type ReplayDetails,
   type ReplayScene,
   type TrendPoint,
@@ -56,6 +60,7 @@ async function fetchIntervalTrendline(
   endMs: number,
   startPrice: number,
   endPrice: number,
+  fills: TradeRecord[],
   onProgress?: (pct: number, stage: string) => void
 ): Promise<Pick<ReplayScene, 'points' | 'fromMarket'>> {
   onProgress?.(18, '正在连接币安行情节点...');
@@ -95,33 +100,25 @@ async function fetchIntervalTrendline(
       }
     }
   } catch {
-    onProgress?.(78, '直连超时，正在基于开平仓锚点生成平滑走势...');
+    onProgress?.(78, '行情暂不可用，正在按成交价整理回放...');
   }
 
   const intervalPoints = rawPoints
     .filter(({ t, p }) => t > startMs && t < replayEnd && Number.isFinite(p) && p > 0)
     .sort((a, b) => a.t - b.t);
 
-  if (intervalPoints.length < 12) {
-    const count = 72;
-    const list: TrendPoint[] = [];
-    for (let i = 0; i < count; i++) {
-      const r = i / (count - 1);
-      const t = startMs + r * spanMs;
-      const linear = startPrice + (endPrice - startPrice) * r;
-      const wave =
-        Math.sin(r * Math.PI * 3.2) *
-        Math.max(Math.abs(endPrice - startPrice) * 0.18, startPrice * 0.0005) *
-        Math.sin(r * Math.PI);
-      list.push({ t, p: i === 0 ? startPrice : i === count - 1 ? endPrice : linear + wave });
-    }
-    onProgress?.(100, '走势合成完成');
-    return { points: list, fromMarket: false };
-  }
-
+  const fromMarket = intervalPoints.length >= 12
+    && intervalPoints[0].t - startMs < spanMs * 0.25
+    && replayEnd - intervalPoints[intervalPoints.length - 1].t < spanMs * 0.25;
   onProgress?.(92, '正在整理价格走势...');
   const targetCount = 160;
-  const anchors = [{ t: startMs, p: startPrice }, ...intervalPoints, { t: replayEnd, p: endPrice }];
+  const anchors = [
+    { t: startMs, p: startPrice },
+    ...(fromMarket ? intervalPoints : fills
+      .filter((fill) => fill.timestamp > startMs && fill.timestamp < replayEnd)
+      .map((fill) => ({ t: fill.timestamp, p: fill.price }))),
+    { t: replayEnd, p: endPrice },
+  ];
   const resampled: TrendPoint[] = [];
   let cursor = 0;
 
@@ -138,7 +135,7 @@ async function fetchIntervalTrendline(
     resampled.push({ t, p: a.p + (b.p - a.p) * localR });
   }
   onProgress?.(100, '准备就绪');
-  return { points: resampled, fromMarket: true };
+  return { points: resampled, fromMarket };
 }
 
 function formatDurationText(ms: number): string {
@@ -157,7 +154,7 @@ function buildStandaloneReplayHtml(payload: ReplayScene): string {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${payload.symbol} 交易电影回放 · AI Futures</title>
+<title>${payload.symbol} 交易回放 · AI Futures</title>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   body{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#07090d;color:#eaecef;font-family:-apple-system,BlinkMacSystemFont,"Inter","PingFang SC",sans-serif;padding:20px}
@@ -198,12 +195,17 @@ let frameId = 0;
 function draw(now) {
   ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
   const prog = Math.min(1, (now - startAt) / DUR);
-  const eased = Math.min(1,prog/0.84);
+  const eased = Math.min(1,prog/${REPLAY_TRACE_END});
   const sample = eased * (pts.length - 1);
   const a = pts[Math.floor(sample)].p, b = pts[Math.ceil(sample)].p;
   const curP = a + (b-a) * (sample%1);
   const dir = D.side === 'LONG' ? 1 : -1;
-  const livePnl = prog >= 0.86 ? D.realizedPnl : (curP - D.entryPrice) * D.totalSize * dir;
+  let active = D.milestones[0];
+  for (const m of D.milestones) {
+    if (m.progress > eased) break;
+    active = m;
+  }
+  const livePnl = eased === 1 ? D.realizedPnl : active.settledPnl + (curP - active.averageEntry) * active.openSize * dir;
   const isPos = livePnl >= 0;
   const accent = isPos ? '#0ecb81' : '#f6465d';
 
@@ -212,7 +214,7 @@ function draw(now) {
   ctx.strokeStyle = 'rgba(255,255,255,0.05)'; ctx.lineWidth = 1;
   for(let i=0;i<=4;i++){const y=padT+(ch/4)*i;ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();}
 
-  const entryY = yOf(D.entryPrice);
+  const entryY = yOf(active.averageEntry);
   ctx.save(); ctx.setLineDash([5,5]); ctx.strokeStyle='rgba(148,163,184,0.35)';
   ctx.beginPath(); ctx.moveTo(padL, entryY); ctx.lineTo(W-padR, entryY); ctx.stroke(); ctx.restore();
 
@@ -229,16 +231,12 @@ function draw(now) {
     const mx = xOf(m.progress), my = yOf(m.price);
     const mc = m.tone==='buy'?'#0ecb81':m.tone==='sell'?'#f6465d':'#8b8cf8';
     ctx.beginPath(); ctx.arc(mx, my, 4.5, 0, Math.PI*2); ctx.fillStyle = mc; ctx.fill();
-    ctx.fillStyle = 'rgba(19,21,25,0.9)'; ctx.strokeStyle = mc; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.roundRect(Math.min(W-210, Math.max(padL, mx-65)), my-48, 150, 34, 6); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = mc; ctx.font = '600 11px sans-serif';
-    ctx.fillText(m.label, Math.min(W-202, Math.max(padL+8, mx-57)), my-34);
-    ctx.fillStyle = '#cbd5e1'; ctx.font = '10px monospace';
-    ctx.fillText(m.sub, Math.min(W-202, Math.max(padL+8, mx-57)), my-20);
   }
+  ctx.fillStyle = '#eaecef'; ctx.font = '600 13px sans-serif';
+  ctx.fillText(active.label + ' · ' + active.sub, padL, 103, 475);
 
   ctx.fillStyle = '#eaecef'; ctx.font = '700 22px sans-serif';
-  ctx.fillText(D.symbol + ' · ' + (D.side==='LONG'?'做多':'做空') + ' ' + D.leverage + 'x', padL, 48);
+  ctx.fillText(D.symbol + ' · ' + (D.side==='LONG'?'做多':'做空') + (D.leverage ? ' ' + D.leverage + '×' : ''), padL, 48);
   ctx.fillStyle = '#848e9c'; ctx.font = '12px sans-serif';
   ctx.fillText(D.triggerText, padL, 74, 475);
 
@@ -248,7 +246,7 @@ function draw(now) {
   ctx.fillStyle = '#cbd5e1'; ctx.font = '13px monospace';
   ctx.fillText('当前 ' + priceFormat.format(curP) + ' USDT · 持仓 ' + D.durationText, W-padR, 76, 320);
   ctx.textAlign = 'left';
-  ctx.fillText(D.fromMarket ? 'Binance 走势' : '开平仓价格估算走势',padL,H-20);
+  ctx.fillText(D.fromMarket ? 'Binance 走势' : '成交价之间的估算走势',padL,H-20);
 }
 function tick(now) {
   lastFrame = now;
@@ -284,47 +282,64 @@ function snapshotReplay(flow: ReplayFlowInput, now: number) {
   const endMs = flow.closeRecord?.timestamp ?? now;
   const entryPrice = flow.openRecords[0]?.price ?? flow.closeRecord?.price ?? flow.livePrice ?? 1;
   const endPrice = flow.closeRecord?.price ?? flow.livePrice ?? entryPrice;
-  const totalSize = flow.openRecords.reduce((sum, record) => sum + record.size, 0) || flow.closeRecord?.size || 0.1;
-  const realizedPnl = flow.closeRecord?.realizedPnl !== undefined
-    ? flow.partialCloseRecords.reduce((sum, record) => sum + (record.realizedPnl ?? 0), flow.closeRecord.realizedPnl)
-    : (endPrice - entryPrice) * totalSize * (flow.side === 'LONG' ? 1 : -1);
-  const leverage = flow.leverage ?? 10;
+  const direction = flow.side === 'LONG' ? 1 : -1;
+  const leverage = flow.leverage;
   const span = Math.max(1, endMs - startMs);
+  const fills = [...flow.openRecords, ...flow.partialCloseRecords].sort((a, b) => a.timestamp - b.timestamp);
+  let averageEntry = entryPrice;
+  let openSize = 0;
+  let settledPnl = 0;
+  let hasEntry = false;
+  const milestones: ReplayDetails['milestones'] = fills.map((fill) => {
+    const opens = fill.action.startsWith('OPEN_');
+    const label = opens ? (hasEntry ? '加仓' : direction === 1 ? '开多' : '开空') : '分批平仓';
+    const fillSummary = `${formatPrice(fill.price, flow.symbol)} USDT · ${fill.size.toLocaleString('en-US', { maximumFractionDigits: 8 })} ${flow.symbol.replace(/USDT$/, '')}`;
+    if (opens) {
+      averageEntry = (averageEntry * openSize + fill.price * fill.size) / (openSize + fill.size || 1);
+      openSize += fill.size;
+      hasEntry = true;
+    } else {
+      settledPnl += fill.realizedPnl ?? (fill.price - averageEntry) * fill.size * direction;
+      openSize = Math.max(0, openSize - fill.size);
+    }
+    return {
+      progress: Math.max(0, Math.min(1, (fill.timestamp - startMs) / span)),
+      label,
+      sub: fill.realizedPnl === undefined ? fillSummary : `${fillSummary} · ${formatSignedUsd(fill.realizedPnl)} U`,
+      tone: opens ? 'ai' : (fill.realizedPnl ?? 0) >= 0 ? 'buy' : 'sell',
+      price: fill.price, averageEntry, openSize, settledPnl,
+    };
+  });
+  if (!milestones.length || milestones[0].progress > 0) {
+    milestones.unshift({
+      progress: 0, label: '回放开始', sub: `${formatPrice(entryPrice, flow.symbol)} USDT`,
+      tone: 'ai', price: entryPrice, averageEntry: entryPrice, openSize: 0, settledPnl: 0,
+    });
+  }
+  const realizedPnl = settledPnl + (flow.closeRecord?.realizedPnl ?? (endPrice - averageEntry) * openSize * direction);
+  milestones.push({
+    progress: 1,
+    label: flow.closeRecord ? '平仓结算' : '持仓快照',
+    sub: `${formatPrice(endPrice, flow.symbol)} USDT`,
+    tone: realizedPnl >= 0 ? 'buy' : 'sell',
+    price: endPrice,
+    averageEntry,
+    openSize: flow.closeRecord ? 0 : openSize,
+    settledPnl: realizedPnl,
+  });
   const details: ReplayDetails = {
     symbol: flow.symbol,
     side: flow.side,
     leverage,
     entryPrice,
     endPrice,
-    totalSize,
     realizedPnl,
+    hasRecordedSettlement: flow.closeRecord?.realizedPnl !== undefined && flow.partialCloseRecords.every((fill) => fill.realizedPnl !== undefined),
     durationText: formatDurationText(span),
     triggerText: flow.triggerText ?? (flow.source === 'AI_AGENT' ? 'AI 策略信号触发' : '手动合约交易'),
-    milestones: [
-      {
-        progress: 0,
-        label: `${flow.side === 'LONG' ? '开多' : '开空'} ${leverage}x`,
-        sub: `${formatPrice(entryPrice, flow.symbol)} USDT`,
-        tone: 'ai',
-        price: entryPrice,
-      },
-      ...flow.partialCloseRecords.map((record) => ({
-        progress: Math.min(1, Math.max(0, (record.timestamp - startMs) / span)),
-        label: '落袋 50% · 保本',
-        sub: record.realizedPnl !== undefined ? `${formatSignedUsd(record.realizedPnl)} U` : '已保本',
-        tone: 'buy' as const,
-        price: record.price,
-      })),
-      {
-        progress: 1,
-        label: flow.closeRecord ? '平仓结算' : '持仓快照',
-        sub: `${formatPrice(endPrice, flow.symbol)} USDT`,
-        tone: realizedPnl >= 0 ? 'buy' : 'sell',
-        price: endPrice,
-      },
-    ],
+    milestones,
   };
-  return { startMs, endMs, details };
+  return { startMs, endMs, details, fills };
 }
 
 function downloadReplay(blob: Blob, symbol: SymbolCode, extension: 'html' | 'webm') {
@@ -345,8 +360,11 @@ export function TradeReplayModal({
   onClose: () => void;
   flow: ReplayFlowInput;
 }) {
+  const dragHandle = useDialogDrag();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const previewRef = useRef<{ restart: () => void; stop: () => void } | null>(null);
+  const progressRef = useRef<HTMLInputElement>(null);
+  const previewRef = useRef<{ restart: () => void; stop: () => void; resume: () => void; seek: (time: number) => void } | null>(null);
+  const [playing, setPlaying] = useState(false);
   const exportRef = useRef<AbortController | null>(null);
   const flowSnapshotRef = useRef(flow);
   flowSnapshotRef.current = flow;
@@ -363,14 +381,14 @@ export function TradeReplayModal({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    const { startMs, endMs, details } = snapshotReplay(flowSnapshotRef.current, Date.now());
+    const { startMs, endMs, details, fills } = snapshotReplay(flowSnapshotRef.current, Date.now());
     setDurationText(details.durationText);
     setReplay(null);
     setLoadPct(10);
     setLoadStage('初始化回放快照...');
     setExportError(null);
 
-    void fetchIntervalTrendline(details.symbol, startMs, endMs, details.entryPrice, details.endPrice, (pct, stage) => {
+    void fetchIntervalTrendline(details.symbol, startMs, endMs, details.entryPrice, details.endPrice, fills, (pct, stage) => {
       if (!cancelled) {
         setLoadPct(pct);
         setLoadStage(stage);
@@ -402,7 +420,7 @@ export function TradeReplayModal({
     let elapsed = 0;
     let stopPlayback: (() => void) | undefined;
     const resize = () => {
-      const width = Math.min(EXPORT_WIDTH, Math.round(canvas.clientWidth * (window.devicePixelRatio || 1)));
+      const width = Math.min(EXPORT_WIDTH, Math.round(canvas.clientWidth * Math.min(window.devicePixelRatio || 1, 1.5)));
       const height = Math.round((width * CANVAS_H) / CANVAS_W);
       if (width > 0 && (canvas.width !== width || canvas.height !== height)) {
         canvas.width = width;
@@ -411,15 +429,31 @@ export function TradeReplayModal({
       }
     };
 
-    const restart = () => {
+    const showFrame = (frameTime: number) => {
+      elapsed = frameTime;
+      draw(elapsed);
+      if (progressRef.current) progressRef.current.value = String(Math.round(elapsed));
+    };
+    const stop = () => {
       stopPlayback?.();
-      stopPlayback = playReplay((frameTime) => {
-        elapsed = frameTime;
-        draw(elapsed);
-      });
+      setPlaying(false);
+    };
+    const resume = () => {
+      stopPlayback?.();
+      setPlaying(true);
+      stopPlayback = playReplay(showFrame, () => setPlaying(false), elapsed >= REPLAY_DURATION_MS ? 0 : elapsed);
+    };
+    const restart = () => {
+      elapsed = 0;
+      resume();
+    };
+    const seek = (time: number) => {
+      stop();
+      showFrame(time);
     };
 
-    previewRef.current = { restart, stop: () => stopPlayback?.() };
+    previewRef.current = { restart, stop, resume, seek };
+    const unsubscribeLocale = useLocaleStore.subscribe(() => draw(elapsed));
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
     window.addEventListener('resize', resize);
@@ -428,6 +462,7 @@ export function TradeReplayModal({
 
     return () => {
       observer.disconnect();
+      unsubscribeLocale();
       window.removeEventListener('resize', resize);
       stopPlayback?.();
       previewRef.current = null;
@@ -463,7 +498,7 @@ export function TradeReplayModal({
     downloadReplay(blob, scene.symbol, 'html');
   };
 
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -471,21 +506,22 @@ export function TradeReplayModal({
           <div onClick={onClose} className="fixed inset-0" />
 
           <motion.div
+            data-draggable-dialog
             role="dialog"
             aria-modal="true"
-            aria-label="交易电影回放与分享"
+            aria-label="交易回放与分享"
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={springSnappy}
-            className="relative z-10 flex w-full max-w-[920px] flex-col overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl"
+            className="relative z-10 flex w-full max-w-[920px] max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto rounded-2xl border border-border bg-popover"
           >
             {/* 顶栏 */}
-            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+            <div {...dragHandle} className="sticky top-0 z-10 flex shrink-0 items-center bg-popover justify-between border-b border-border px-4 py-3">
               <div className="flex items-center gap-2">
-                <Film className="h-4 w-4 text-ai" />
+                <ChartCandlestick className="h-4 w-4 text-ai" />
                 <span className="text-sm font-semibold text-foreground">
-                  交易电影回放 · {flow.symbol}
+                  交易回放 · {flow.symbol}
                 </span>
                 <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground font-tabular">
                   {durationText}
@@ -501,8 +537,8 @@ export function TradeReplayModal({
               </button>
             </div>
 
-            {/* 16:9 电影回放画布 */}
-            <div className="relative bg-background">
+            {/* 16:9 交易回放画布 */}
+            <div className="relative shrink-0 bg-background">
               <canvas
                 ref={canvasRef}
                 width={CANVAS_W}
@@ -531,10 +567,52 @@ export function TradeReplayModal({
               )}
             </div>
 
+            {scene && (
+              <div className="shrink-0 space-y-2 border-t border-border bg-popover px-4 py-3">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    aria-label={playing ? '暂停回放' : '继续回放'}
+                    title={playing ? '暂停回放' : '继续回放'}
+                    disabled={recording}
+                    onClick={() => playing ? previewRef.current?.stop() : previewRef.current?.resume()}
+                    className="rounded-md border border-border bg-secondary p-2 hover:bg-accent disabled:opacity-50"
+                  >
+                    {playing ? <Pause className="size-4" /> : <Play className="size-4" />}
+                  </button>
+                  <input
+                    ref={progressRef}
+                    type="range"
+                    aria-label="回放进度"
+                    min={0}
+                    max={REPLAY_DURATION_MS}
+                    defaultValue={0}
+                    disabled={recording}
+                    onChange={(event) => previewRef.current?.seek(Number(event.currentTarget.value))}
+                    className="min-w-0 flex-1 cursor-pointer accent-ai"
+                  />
+                </div>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {scene.milestones.map((event, index) => (
+                    <button
+                      key={index}
+                      type="button"
+                      disabled={recording}
+                      onClick={() => previewRef.current?.seek(Math.ceil(event.progress * REPLAY_TRACE_END * REPLAY_DURATION_MS))}
+                      className="shrink-0 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left hover:border-ai disabled:opacity-50"
+                    >
+                      <span className="block text-xs font-medium text-foreground">{event.label}</span>
+                      <span className="font-tabular text-[11px] text-muted-foreground">{event.sub}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {exportError && <p role="alert" className="border-t border-border px-4 py-2 text-xs text-sell">{exportError}</p>}
 
             {/* 底部操作条：重播 / 导出高清视频 / 导出独立 HTML */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-4 py-3">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-4 py-3">
               <button
                 type="button"
                 disabled={!scene || recording}
@@ -577,6 +655,7 @@ export function TradeReplayModal({
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

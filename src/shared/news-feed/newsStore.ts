@@ -1,3 +1,4 @@
+import { useLocaleStore, type Locale } from '@/shared/i18n/localeStore';
 import { create } from 'zustand';
 import type { SymbolCode } from '@/shared/binance/types';
 import {
@@ -9,15 +10,17 @@ import {
 export type NewsSentiment = 'BEARISH' | 'BULLISH' | 'NEUTRAL';
 export type NewsCategory = 'ALL' | 'CRYPTO' | 'MACRO';
 export type VolatilityTier = 'EXTREME' | 'HIGH' | 'MODERATE' | 'LOW';
-export type NewsLanguage = 'zh' | 'en';
+export type NewsLanguage = Locale;
 
 export interface NewsItem {
   id: string;
   tag: 'LIVE' | 'CRYPTO' | 'MACRO';
   category: Exclude<NewsCategory, 'ALL'>;
   title: string;
+  summary?: string;
   /** 中文译文标题（若原标题为英文则通过真实翻译接口填充） */
   titleZh?: string;
+  titleEn?: string;
   link: string;
   source: string;
   sentiment: NewsSentiment;
@@ -32,6 +35,20 @@ export interface NewsItem {
   impactScore: number;
   symbols: SymbolCode[];
   publishedAt: number;
+  /** First arrival in this feed session, separate from the source publication time. */
+  receivedAt?: number;
+}
+
+/** 保留金额、百分比、正负号和小数点，避免合并不同的行情更新。 */
+export function headlineKey(title: string): string {
+  const text = title.normalize('NFKC').toLowerCase().trim();
+  return text
+    .replace(/['’‘“”"「」『』]/gu, '')
+    .replace(/(?<=\d),(?=\d{3}(?:\D|$))/gu, '')
+    .replace(/[,:;。!?、|]+|[–—]|\s+-(?!\s*\d)\s+/gu, ' ')
+    .replace(/\.+$/u, '')
+    .replace(/\s+/gu, ' ')
+    .trim() || text;
 }
 
 /** 基于标题生成稳定 ID（RSS 每次刷新顺序会变，不能用列表序号） */
@@ -294,7 +311,7 @@ function evaluateHeadlineImpact(title: string, sourceAbbr: string, publishedAt: 
 function parseGoogleNewsWireXml(xmlText: string, limit = 30): NewsItem[] {
   const parser = new DOMParser();
   const doc = parser.parseFromString(xmlText, 'text/xml');
-  const rawItems = Array.from(doc.querySelectorAll('item')).slice(0, limit);
+  const rawItems = Array.from(doc.querySelectorAll('item'));
 
   return rawItems
     .map<NewsItem | null>((node, idx) => {
@@ -320,7 +337,7 @@ function parseGoogleNewsWireXml(xmlText: string, limit = 30): NewsItem[] {
       const meta = evaluateHeadlineImpact(cleanTitle, sourceAbbr, publishedAt);
 
       return {
-        id: `gnews-${sourceAbbr}-${stableHash(cleanTitle)}`,
+        id: `news-${stableHash(headlineKey(cleanTitle))}`,
         tag: meta.category,
         category: meta.category,
         title: cleanTitle,
@@ -335,7 +352,23 @@ function parseGoogleNewsWireXml(xmlText: string, limit = 30): NewsItem[] {
         publishedAt,
       };
     })
-    .filter((x): x is NewsItem => x !== null);
+    .filter((x): x is NewsItem => x !== null)
+    .sort((a, b) => b.publishedAt - a.publishedAt)
+    .slice(0, limit);
+}
+
+// Read publisher excerpts as inert text. Aggregator descriptions are link lists.
+function publisherSummary(node: Element, title: string) {
+  const raw = node.querySelector('description')?.textContent || node.getElementsByTagName('content:encoded')[0]?.textContent;
+  if (!raw) return;
+  const template = document.createElement('template');
+  template.innerHTML = raw.slice(0, 12000).replace(/<\/?(?:p|div|br|li)\b[^>]*>/gi, ' ');
+  template.content.querySelectorAll('style,script,noscript,iframe,svg').forEach(el => el.remove());
+  const text = template.content.textContent?.replace(/\s+/g, ' ').trim();
+  if (!text || headlineKey(text) === headlineKey(title)) return;
+  const excerpt = text.startsWith(title) ? text.slice(title.length).trim() : text;
+  if (excerpt.length < 12) return;
+  return excerpt.length > 480 ? excerpt.slice(0, 480) + '…' : excerpt;
 }
 
 function parseRssXml(xmlText: string, sourceName: string, limit = 15): NewsItem[] {
@@ -356,10 +389,11 @@ function parseRssXml(xmlText: string, sourceName: string, limit = 15): NewsItem[
       const meta = evaluateHeadlineImpact(title, sourceAbbr, publishedAt);
 
       return {
-        id: `${sourceAbbr}-${stableHash(title)}`,
+        id: `news-${stableHash(headlineKey(title))}`,
         tag: meta.category,
         category: meta.category,
         title,
+        summary: publisherSummary(node, title),
         link,
         source: sourceAbbr,
         sentiment: meta.sentiment,
@@ -374,9 +408,17 @@ function parseRssXml(xmlText: string, sourceName: string, limit = 15): NewsItem[
     .filter((x): x is NewsItem => x !== null);
 }
 
+// 单个源超时或限流时沿用其上一批，恢复后避免把旧闻当作新消息。
+const lastNewsBySource = new Map<string, { items: NewsItem[]; expiresAt: number }>();
+
 const CALENDAR_CACHE_KEY = 'ai-futures-real-calendar-cache-v1';
 const CALENDAR_TTL_MS = 15 * 60 * 1000;
-const TRANSLATION_CACHE_KEY = 'ai-futures-zh-translation-cache-v1';
+const TRANSLATION_CACHE_KEYS: Record<NewsLanguage, string> = {
+  zh: 'ai-futures-zh-translation-cache-v1',
+  en: 'ai-futures-en-translation-cache-v1',
+};
+const pendingEnglishTitles = new Set<string>();
+const englishRetryAt = new Map<string, number>();
 const ENRICH_CACHE_KEY = 'ai-futures-ds-enrich-cache-v2';
 
 function loadEnrichCache(): Record<string, HeadlineEnrichment> {
@@ -424,30 +466,53 @@ function containsChinese(text: string): boolean {
   return /[\u4e00-\u9fa5]/.test(text);
 }
 
-function loadTranslationCache(): Record<string, string> {
+function loadTranslationCache(language: NewsLanguage = 'zh'): Record<string, string> {
   try {
-    const raw = localStorage.getItem(TRANSLATION_CACHE_KEY);
+    const raw = localStorage.getItem(TRANSLATION_CACHE_KEYS[language]);
     return raw ? (JSON.parse(raw) as Record<string, string>) : {};
   } catch {
     return {};
   }
 }
 
-function saveTranslationCache(cache: Record<string, string>) {
+function saveTranslationCache(cache: Record<string, string>, language: NewsLanguage = 'zh') {
   try {
     // 最多保留最近 200 条译文，防止占用过多存储
     const entries = Object.entries(cache).slice(-200);
-    localStorage.setItem(TRANSLATION_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    localStorage.setItem(TRANSLATION_CACHE_KEYS[language], JSON.stringify(Object.fromEntries(entries)));
   } catch {
     // ignore quota error
   }
 }
 
-async function translateEnToZh(text: string): Promise<string | null> {
-  if (!text.trim() || containsChinese(text)) return text;
+function coolingDown(url: string) {
+  try { return Number(sessionStorage.getItem('news-retry:' + url)) > Date.now(); }
+  catch { return false; }
+}
+
+function respectLimit(url: string, response: Response) {
+  if (response.status !== 429) return;
+  const header = response.headers.get('Retry-After');
+  const until = Number(header) > 0 ? Date.now() + Number(header) * 1000 : Date.parse(header ?? '');
+  const next = until > Date.now() ? until : Date.now() + 5 * 60_000;
+  try { sessionStorage.setItem('news-retry:' + url, String(next)); } catch { /* storage disabled */ }
+}
+
+// Probe the translation provider once before starting concurrent workers.
+let translationProbe: Promise<void> | undefined;
+async function translateHeadline(text: string, language: NewsLanguage): Promise<string | null> {
+  if (!text.trim() || containsChinese(text) === (language === 'zh')) return text;
   try {
-    const url = `/proxy-translate/get?q=${encodeURIComponent(text.slice(0, 260))}&langpair=en|zh-CN`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const langpair = language === 'zh' ? 'en|zh-CN' : 'zh-CN|en';
+    const url = `/proxy-translate/get?q=${encodeURIComponent(text.slice(0, 260))}&langpair=${langpair}`;
+    if (translationProbe) await translationProbe;
+    if (coolingDown('/proxy-translate')) return null;
+    const request = fetch(url, { signal: AbortSignal.timeout(8000) }).then(response => {
+      respectLimit('/proxy-translate', response);
+      return response;
+    });
+    translationProbe ??= request.then(() => {}, () => { translationProbe = undefined; });
+    const res = await request;
     if (!res.ok) return null;
     const json = (await res.json()) as {
       responseStatus?: number;
@@ -455,15 +520,15 @@ async function translateEnToZh(text: string): Promise<string | null> {
     };
     const translated = json.responseData?.translatedText?.trim();
     if (!translated || json.responseStatus !== 200) return null;
+    if (language === 'en' && (translated === text || containsChinese(translated))) return null;
     return translated;
   } catch {
     return null;
   }
 }
 
-export function getDisplayTitle(item: { title: string; titleZh?: string }, lang: NewsLanguage): string {
-  if (lang === 'zh' && item.titleZh) return item.titleZh;
-  return item.title;
+export function getDisplayTitle(item: { title: string; titleZh?: string; titleEn?: string }, lang: NewsLanguage): string {
+  return (lang === 'zh' ? item.titleZh : item.titleEn) ?? item.title;
 }
 
 interface NewsFeedState {
@@ -479,8 +544,10 @@ interface NewsFeedState {
   calendarLoading: boolean;
   newsError: string | null;
   calendarError: string | null;
+  radarExpanded: 'news' | 'calendar' | null;
 
   setLanguage: (lang: NewsLanguage) => void;
+  setRadarExpanded: (view: 'news' | 'calendar' | null) => void;
   selectNews: (id: string | null) => void;
   /** 注入由真实盘面异动生成的信号事件（如宏观数据窗口内的价格脉冲），并设为 AI 焦点 */
   injectSignalEvent: (input: {
@@ -494,6 +561,7 @@ interface NewsFeedState {
   fetchRealNews: () => Promise<void>;
   fetchRealCalendar: () => Promise<void>;
   translateVisibleToZh: () => Promise<void>;
+  translateVisibleToEn: () => Promise<void>;
 }
 
 export const useNewsStore = create<NewsFeedState>((set, get) => ({
@@ -501,20 +569,17 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
   calendarEvents: [],
   selectedNewsId: null,
   autoFocusedId: null,
-  language: 'zh',
+  language: useLocaleStore.getState().locale,
   translating: false,
   translatingNewsIds: new Set(),
   newsLoading: false,
   calendarLoading: false,
   newsError: null,
   calendarError: null,
+  radarExpanded: null,
 
-  setLanguage: (language) => {
-    set({ language });
-    if (language === 'zh') {
-      void get().translateVisibleToZh();
-    }
-  },
+  setLanguage: (language) => useLocaleStore.getState().setLocale(language),
+  setRadarExpanded: (radarExpanded) => set({ radarExpanded }),
 
   selectNews: (id) => set({ selectedNewsId: id }),
 
@@ -572,6 +637,41 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
     set((s) => ({
       items: [focusItem, ...s.items],
       selectedNewsId: syntheticId,
+    }));
+  },
+
+  translateVisibleToEn: async () => {
+    const cache = loadTranslationCache('en');
+    const now = Date.now();
+    for (const [title, retryAt] of englishRetryAt) {
+      if (retryAt <= now) englishRetryAt.delete(title);
+    }
+
+    set((state) => ({
+      items: state.items.map((item) => cache[item.title] && !item.titleEn ? { ...item, titleEn: cache[item.title] } : item),
+    }));
+
+    const candidates = [...new Set(get().items.filter(
+      (item) => item.link && !item.titleEn && containsChinese(item.title)
+        && !englishRetryAt.has(item.title) && !pendingEnglishTitles.has(item.title)
+    ).map((item) => item.title))].slice(0, 8);
+
+    // 只把公开快讯标题发送给已有的翻译代理，避开内部交易信号。
+    await Promise.all(candidates.map(async (title) => {
+      pendingEnglishTitles.add(title);
+      try {
+        const titleEn = await translateHeadline(title, 'en');
+        if (!titleEn) {
+          englishRetryAt.set(title, Date.now() + 5 * 60_000);
+          return;
+        }
+        saveTranslationCache({ ...loadTranslationCache('en'), [title]: titleEn }, 'en');
+        set((state) => ({
+          items: state.items.map((item) => item.title === title ? { ...item, titleEn } : item),
+        }));
+      } finally {
+        pendingEnglishTitles.delete(title);
+      }
     }));
   },
 
@@ -642,7 +742,7 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
             onSettled(target.id, cache[target.title]);
             continue;
           }
-          const zh = await translateEnToZh(target.title);
+          const zh = await translateHeadline(target.title, 'zh');
           if (zh) cache[target.title] = zh;
           onSettled(target.id, zh);
         }
@@ -720,7 +820,12 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
 
     const settled = await Promise.allSettled(
       sources.map(async (src) => {
-        const res = await fetch(src.url);
+        if (coolingDown(src.url)) return [];
+        const res = await fetch(src.url, {
+          cache: 'no-cache',
+          signal: AbortSignal.timeout(5_000),
+        });
+        respectLimit(src.url, res);
         if (!res.ok) throw new Error(`${src.name} HTTP ${res.status}`);
         const text = await res.text();
         return src.kind === 'gnews'
@@ -730,11 +835,18 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
     );
 
     const merged: NewsItem[] = [];
-    settled.forEach((r) => {
-      if (r.status === 'fulfilled') merged.push(...r.value);
+    let hasSuccessfulSource = false;
+    settled.forEach((result, index) => {
+      const { url } = sources[index];
+      if (result.status === 'fulfilled' && result.value.length > 0) {
+        lastNewsBySource.set(url, { items: result.value, expiresAt: Date.now() + 5 * 60_000 });
+        hasSuccessfulSource = true;
+      }
+      const batch = lastNewsBySource.get(url);
+      if (batch && batch.expiresAt > Date.now()) merged.push(...batch.items);
     });
 
-    if (merged.length === 0) {
+    if (!hasSuccessfulSource) {
       set({
         newsLoading: false,
         newsError: '暂无法拉取实时新闻源，请确认本地开发服务器网络可访问外网',
@@ -744,23 +856,25 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
 
     const cache = loadTranslationCache();
     const enrichCache = loadEnrichCache();
-    const withCachedZh = merged.map((item) => {
+    // 先合并再翻译。优先保留媒体直链，同类来源选较新的报道。
+    const unique = new Map<string, NewsItem>();
+    for (const item of merged.sort((a, b) => b.publishedAt - a.publishedAt)) {
+      const key = headlineKey(item.title);
+      const current = unique.get(key);
+      if (!current || (current.link.includes('news.google.com/') && item.link && !item.link.includes('news.google.com/'))) {
+        unique.set(key, item);
+      }
+    }
+    const freshItems = Array.from(unique.values(), (item) => {
       if (enrichCache[item.title]) return applyEnrichmentToItem(item, enrichCache[item.title]);
       if (containsChinese(item.title)) return { ...item, titleZh: item.title };
       return cache[item.title] ? { ...item, titleZh: cache[item.title] } : item;
     });
 
-    withCachedZh.sort((a, b) => b.publishedAt - a.publishedAt);
-
-    // 同一标题可能被多个源转载，按 ID 去重
-    const dedup = new Map<string, NewsItem>();
-    for (const it of withCachedZh) {
-      if (!dedup.has(it.id)) dedup.set(it.id, it);
-    }
-    const freshItems = Array.from(dedup.values());
+    freshItems.sort((a, b) => b.publishedAt - a.publishedAt);
 
     const prevItems = get().items;
-    const prevIds = new Set(prevItems.map((i) => i.id));
+    const previousById = new Map(prevItems.map((i) => [i.id, i]));
     const isFirstLoad = !prevItems.some(
       (i) => !i.id.startsWith('cal-focus-') && !i.id.startsWith('sig-')
     );
@@ -772,7 +886,7 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
         (i) =>
           i.importance >= AUTO_FOCUS_MIN_IMPORTANCE &&
           now - i.publishedAt <= AUTO_FOCUS_MAX_AGE_MS &&
-          (isFirstLoad || !prevIds.has(i.id))
+          (isFirstLoad || !previousById.has(i.id))
       )
       .sort((a, b) => b.importance - a.importance || b.publishedAt - a.publishedAt);
     const preempt = highImpact[0] ?? null;
@@ -781,7 +895,11 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
     const pinned = prevItems.filter(
       (i) => i.id.startsWith('cal-focus-') || i.id.startsWith('sig-')
     );
-    const finalItems = [...pinned, ...freshItems].slice(0, 120);
+    const receivedItems = freshItems.map((item) => ({
+      ...item,
+      receivedAt: previousById.get(item.id)?.receivedAt ?? now,
+    }));
+    const finalItems = [...pinned, ...receivedItems].slice(0, 120);
 
     set((s) => {
       const stillExists = s.selectedNewsId && finalItems.some((i) => i.id === s.selectedNewsId);
@@ -803,6 +921,9 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
 
     if (get().language === 'zh' || isDeepSeekReady()) {
       void get().translateVisibleToZh();
+    }
+    if (get().language === 'en') {
+      void get().translateVisibleToEn();
     }
   },
 
@@ -828,7 +949,9 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
 
     set({ calendarLoading: true, calendarError: null });
     try {
+      if (coolingDown('/proxy-calendar')) throw new Error('Calendar cooling down');
       const res = await fetch('/proxy-calendar');
+      respectLimit('/proxy-calendar', res);
       if (!res.ok) throw new Error(`Calendar HTTP ${res.status}`);
       const raw = (await res.json()) as Array<{
         title: string;
@@ -885,3 +1008,11 @@ export const useNewsStore = create<NewsFeedState>((set, get) => ({
     }
   },
 }));
+
+useLocaleStore.subscribe(({ locale }, previous) => {
+  if (locale === previous.locale) return;
+  useNewsStore.setState({ language: locale });
+  const news = useNewsStore.getState();
+  if (locale === 'zh') void news.translateVisibleToZh();
+  else void news.translateVisibleToEn();
+});

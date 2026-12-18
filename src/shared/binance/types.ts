@@ -1,4 +1,4 @@
-export type SymbolCode = 'BTCUSDT' | 'ETHUSDT' | 'SOLUSDT';
+export type SymbolCode = string;
 
 export type FeedConnectionStatus = 'connecting' | 'binance-live' | 'reconnecting';
 

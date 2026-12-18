@@ -1,0 +1,225 @@
+.positions-panel {
+  container: positions / inline-size;
+}
+
+.positions-table .pos-exit-name,
+.positions-table .pos-estimate,
+.positions-table .pos-label {
+  display: none;
+}
+
+@container positions (width < 1380px) {
+  .positions-table,
+  .positions-table tbody {
+    display: block;
+  }
+
+  .positions-table thead {
+    display: none;
+  }
+
+  .positions-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 12px 8px;
+    padding: 12px 4px;
+    align-items: start;
+  }
+
+  .positions-table tbody tr:first-child {
+    padding-top: 0;
+  }
+
+  .positions-table tbody td {
+    padding: 0;
+    min-width: 0;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .positions-table .pos-label {
+    display: block;
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 400;
+    margin-bottom: 3px;
+  }
+
+  .positions-table .pos-contract {
+    grid-column: 1 / 4;
+    align-self: center;
+  }
+
+  .positions-table .pos-contract > div,
+  .positions-table .pos-pnl > div {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+
+  .positions-table tbody .pos-pnl {
+    grid-row: 1;
+    grid-column: 4 / -2;
+    text-align: right;
+  }
+
+  .positions-table tbody .pos-action {
+    grid-row: 1;
+    grid-column: -2 / -1;
+    align-self: center;
+    text-align: right;
+  }
+
+  .positions-table .pos-exits {
+    grid-column: span 2;
+  }
+
+  .positions-table .pos-exits > div {
+    max-width: 100%;
+  }
+
+  .positions-table .pos-breakeven > div {
+    align-items: flex-start;
+  }
+}
+
+@container positions (width < 1000px) {
+  .positions-table tbody tr {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .positions-table .pos-contract {
+    grid-column: 1 / 3;
+  }
+
+  .positions-table tbody .pos-pnl {
+    grid-column: 3 / 4;
+  }
+}
+
+@container positions (width < 610px) {
+  .positions-table tbody tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 12px;
+    padding: 14px 0;
+  }
+
+  .positions-table .pos-contract {
+    grid-column: 1 / 3;
+  }
+
+  .pos-contract button {
+    font-size: 14px;
+    letter-spacing: -0.02em;
+  }
+
+  .positions-table tbody .pos-action {
+    grid-column: 3;
+  }
+
+  .positions-table tbody .pos-pnl {
+    grid-area: 2 / 1 / 3 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px;
+    padding-bottom: 9px;
+    border-bottom: 1px solid var(--border);
+    font-size: 18px;
+    line-height: 22px;
+  }
+
+  .pos-pnl > div > span:last-child {
+    font-size: 12px;
+  }
+
+  .positions-table .pos-entry { grid-column: 1; grid-row: 3; }
+  .positions-table .pos-last { grid-column: 2; grid-row: 3; }
+  .positions-table .pos-liq { grid-column: 3; grid-row: 3; }
+  .positions-table .pos-breakeven { grid-column: 3; grid-row: 4; }
+
+  .positions-table tbody td:is(.pos-last, .pos-margin) { text-align: center; }
+  .positions-table tbody td:is(.pos-liq, .pos-breakeven) { text-align: right; }
+  .positions-table .pos-breakeven > div { align-items: flex-end; }
+  .positions-table .pos-breakeven > div > span:last-child {
+    line-height: 13px;
+    white-space: normal;
+  }
+
+  .positions-table tbody .pos-exits {
+    grid-column: 1 / -1;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--secondary) 45%, transparent);
+    padding: 8px 10px;
+  }
+
+  .pos-exits > .pos-label, .pos-exits .pos-slash { display: none; }
+  .positions-table .pos-exits > div {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+  }
+
+  .pos-exits .pos-exit {
+    display: flex;
+    flex-flow: row wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 3px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .pos-exit:first-child { padding-right: 12px; }
+  .pos-exit:last-child {
+    padding-left: 12px;
+    border-left: 1px solid var(--border);
+  }
+
+  .pos-exit .pos-exit-name, .pos-exit .pos-estimate {
+    display: inline;
+    font-weight: 400;
+    font-size: 11px;
+  }
+
+  .pos-exit > span:last-child {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    font-size: 11px;
+  }
+}
+
+@container positions (width < 405px) {
+  .positions-table tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .positions-table tbody .pos-contract { grid-column: 1 / -1; padding-right: 84px; }
+  .positions-table tbody .pos-action { grid-column: 2; justify-self: end; }
+  .positions-table .pos-contract { grid-row: 1; }
+  .positions-table .pos-size { grid-area: 4 / 1; }
+  .positions-table .pos-margin { grid-area: 4 / 2; }
+  .positions-table .pos-liq { grid-area: 5 / 1; }
+  .positions-table .pos-breakeven { grid-area: 5 / 2; }
+  .positions-table tbody td:is(.pos-last, .pos-margin) { text-align: right; }
+  .positions-table tbody td.pos-liq { text-align: left; }
+}
+
+@container positions (width < 300px) {
+  .positions-table tbody tr { grid-template-columns: minmax(0, 1fr); }
+  .positions-table tbody tr td[class] {
+    grid-area: auto;
+    text-align: left;
+    padding-right: 0;
+  }
+  .positions-table tbody tr td.pos-pnl { grid-row: 2; }
+  .positions-table tbody tr td.pos-contract { grid-row: 1; }
+  .positions-table tbody tr td.pos-action { grid-row: 3; justify-self: stretch; }
+  .pos-action button { width: 100%; }
+  .positions-table .pos-exits > div { grid-template-columns: 1fr; gap: 8px; }
+  .pos-exit:first-child, .pos-exit:last-child { padding: 0; border: none; }
+  .positions-table .pos-breakeven > div { align-items: flex-start; }
+}

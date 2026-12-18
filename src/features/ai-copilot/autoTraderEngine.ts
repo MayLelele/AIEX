@@ -1,3 +1,4 @@
+import { goalStatus } from './tradingGoal';
 import { useEffect } from 'react';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import type { SymbolCode } from '@/shared/binance/types';
@@ -7,10 +8,10 @@ import {
   isDeepSeekReady,
 } from '@/shared/llm/deepseekStore';
 import type { NewsItem } from '@/shared/news-feed/newsStore';
-import { useNewsStore } from '@/shared/news-feed/newsStore';
+import { headlineKey, useNewsStore } from '@/shared/news-feed/newsStore';
 import { usePaperStore } from '@/shared/paper-engine/paperStore';
 import { useSmartMoneyStore } from '@/shared/smart-money/smartMoneyStore';
-import { generateStrategySuite } from './aiSignalEngine';
+import { cappedOrderSize, generateStrategySuite } from './aiSignalEngine';
 import { useAutoTraderStore } from './autoTraderStore';
 import { scanTechnicalSignals } from './techScanner';
 
@@ -19,14 +20,8 @@ export const AUTO_TRADER_TICK_MS = 4000;
 const TECH_SCAN_INTERVAL_MS = 3 * 60_000;
 let lastTechScanAt = 0;
 
-const SIZE_DECIMALS: Record<SymbolCode, number> = {
-  BTCUSDT: 3,
-  ETHUSDT: 3,
-  SOLUSDT: 2,
-};
-
 function newsKey(item: NewsItem): string {
-  return item.title.trim().toLowerCase();
+  return item.id.startsWith('sig-') ? item.title.trim().toLowerCase() : headlineKey(item.title);
 }
 
 function shortTitle(item: NewsItem): string {
@@ -51,6 +46,24 @@ export function getTodayAiRealizedPnl(): number {
     .reduce((acc, r) => acc + (r.realizedPnl ?? 0), 0);
 }
 
+// Re-read the ledger for every signal, including delayed model responses.
+function enforceGoal() {
+  const state = useAutoTraderStore.getState();
+  if (!state.running || !state.goalMode) return;
+  const book = usePaperStore.getState();
+  const status = goalStatus(state.goal, state.config, book);
+  if (!state.startedAt || state.startedAt < status.start || state.startedAt >= status.end) {
+    state.stop('目标交易已到期，新一天需重新启动');
+  } else if (status.reason) {
+    state.stop(status.reason + '，已停止自动交易');
+  } else if (status.reserved > status.cap + Math.min(0, status.net)) {
+    const pending = book.openOrders.filter(order => order.goalExpiresAt !== undefined);
+    for (const order of pending) book.cancelOrder(order.id);
+    if (pending.length) state.addLog({ level: 'RISK', message: '风险额度不足，已撤销目标挂单' });
+  }
+  return status;
+}
+
 /**
  * 针对单条快讯 × 单个币种，调用 AI 多方案引擎做决策并执行
  * @returns 是否实际执行了下单/平仓
@@ -61,8 +74,11 @@ function evaluateNewsForSymbol(
   agentTag: '🦅 宏观猎手' | '🐋 聪明钱捕手' | '🧠 DeepSeek' | '📈 K线巡航' = '🦅 宏观猎手',
   llmDecision?: DeepSeekDecision | null
 ): boolean {
+  const goal = enforceGoal();
   const at = useAutoTraderStore.getState();
+  if (!at.running) return false;
   const cfg = at.config;
+  const riskBudget = goal?.budget ?? cfg.riskPerTradeUsd;
   const market = useMarketStore.getState();
   const paper = usePaperStore.getState();
 
@@ -83,7 +99,7 @@ function evaluateNewsForSymbol(
     asks: isActive ? market.asks : [],
     activeNews: item,
     positions: paper.positions,
-    riskPerTradeUsd: cfg.riskPerTradeUsd,
+    riskPerTradeUsd: riskBudget,
     maxLeverage: cfg.maxLeverage,
     availableBalance: paper.availableBalance,
     enablePartialTp: cfg.enablePartialTp,
@@ -223,13 +239,18 @@ function evaluateNewsForSymbol(
           : (market.bids[0]?.price ?? price)
         : price;
 
-  const size = +plan.size.toFixed(SIZE_DECIMALS[symbol]);
+  if (goal && !(riskBudget > 0)) {
+    at.addLog({ level: 'SKIP', symbol, message: '今日风险额度已占用或已有 AI 仓位缺少止损，暂停开仓' });
+    return false;
+  }
+  const size = cappedOrderSize(symbol, plan.size, execPrice, plan.stopLoss, riskBudget);
   if (!(size > 0)) {
     at.addLog({ level: 'SKIP', symbol, message: '以损定仓计算数量不足或保证金不足，跳过' });
     return false;
   }
 
   const result = paper.placeOrder({
+    goalExpiresAt: goal?.end,
     symbol,
     side: plan.side,
     type: plan.orderType,
@@ -240,6 +261,7 @@ function evaluateNewsForSymbol(
     partialTpPrice: cfg.enablePartialTp ? plan.partialTpPrice : undefined,
     stopLoss: plan.stopLoss,
     source: 'AI_AGENT',
+    aiDecision: plan.entryDecision,
     aiReason: `[${agentTag} · ${plan.label}${whaleNote}] ${item.titleZh ?? item.title}`,
     triggerTitle: item.titleZh ?? item.title,
   });
@@ -255,30 +277,48 @@ function evaluateNewsForSymbol(
     symbol,
     message: `${plan.orderType === 'LIMIT' ? '限价' : '市价'}${
       plan.side === 'LONG' ? '做多' : '做空'
-    } ${size} @ ${execPrice} · ${leverage}x（以损定仓 ≈${plan.riskUsd ?? cfg.riskPerTradeUsd}U${
+    } ${size} @ ${execPrice} · ${leverage}x（单笔风险上限 ${riskBudget}U${
       plan.partialTpPrice ? ` · 1R落袋 ${plan.partialTpPrice}` : ''
     }${whaleNote}）← 「${shortTitle(item)}」`,
   });
   return true;
 }
 
-/** 当已配置 DeepSeek API Key 时，异步交给大模型做真正语义级研判；否则走同步规则引擎 */
+// 旧版本把整个标题存为已处理。新记录细分到币种，便于其他币种在报价就绪后补研判。
+function newsSymbolKey(item: NewsItem, symbol: SymbolCode) {
+  return `news:${symbol}:${newsKey(item)}`;
+}
+
+type SignalSource = '🦅 宏观猎手' | '📈 K线巡航';
+
+function signalEnabled(source: SignalSource) {
+  const state = useAutoTraderStore.getState();
+  return state.running && (source === '📈 K线巡航' ? (state.config.enableTechScanner ?? true) : state.config.enableMacroHunter);
+}
+
 function dispatchToEvaluator(
   item: NewsItem,
   symbol: SymbolCode,
-  agentTag: '🦅 宏观猎手' | '🐋 聪明钱捕手' | '📈 K线巡航'
+  source: SignalSource,
+  key: string,
+  summary: string
 ): void {
-  if (!isDeepSeekReady()) {
-    evaluateNewsForSymbol(item, symbol, agentTag);
-    return;
-  }
-
   const at = useAutoTraderStore.getState();
+  if (!signalEnabled(source) || at.processedKeys[key]) return;
   const market = useMarketStore.getState();
-  const paper = usePaperStore.getState();
   const ticker = market.tickers[symbol];
   const lp = ticker?.lastPrice;
   if (!Number.isFinite(lp) || lp <= 0) return;
+
+  // 仅在报价已就绪、即将提交时占用去重键，使后续扫描不会重入。
+  at.markProcessed(key);
+  const withModel = isDeepSeekReady();
+  at.addLog({ level: 'INFO', symbol, message: `${summary} · ${withModel ? '送交 DeepSeek 研判' : '本地策略研判'}` });
+  if (!withModel) {
+    evaluateNewsForSymbol(item, symbol, source);
+    return;
+  }
+  const paper = usePaperStore.getState();
 
   const isActive = symbol === market.activeSymbol;
   const candles = isActive ? market.candles : [];
@@ -293,6 +333,8 @@ function dispatchToEvaluator(
   const askVol = asks.reduce((s, a) => s + a.qty, 0);
   const bidImbalancePct = Math.round((bidVol / Math.max(bidVol + askVol, 0.0001)) * 100);
 
+  const sessionStart = at.startedAt;
+  const symbolPositions = paper.positions.filter(p => p.symbol === symbol);
   void analyzeWithDeepSeek({
     symbol,
     lastPrice: lp,
@@ -303,10 +345,11 @@ function dispatchToEvaluator(
     avg5,
     avg20,
     activeNews: item,
-    smartMoney: useSmartMoneyStore.getState().consensus[symbol] ?? null,
-    symbolPositions: paper.positions.filter((p) => p.symbol === symbol),
+    smartMoney: at.config.enableSmartMoney ? useSmartMoneyStore.getState().consensus[symbol] ?? null : null,
+    symbolPositions,
   }).then((decision) => {
-    if (!useAutoTraderStore.getState().running) return;
+    enforceGoal();
+    if (!signalEnabled(source) || useAutoTraderStore.getState().startedAt !== sessionStart) return;
     if (!decision) {
       at.addLog({ level: 'SKIP', symbol, message: 'DeepSeek 研判失败，本条跳过' });
       return;
@@ -319,12 +362,29 @@ function dispatchToEvaluator(
       });
       return;
     }
+    if (decision.action === 'CLOSE_POSITION') {
+      // 模型响应只指定币种；仅单一明确且仍存续的原持仓可执行平仓。
+      const target = symbolPositions.length === 1 ? symbolPositions[0] : null;
+      const currentPaper = usePaperStore.getState();
+      const price = useMarketStore.getState().tickers[symbol]?.lastPrice;
+      if (!target || target.source !== 'AI_AGENT'
+        || !currentPaper.positions.some(p => p.id === target.id && p.source === 'AI_AGENT')
+        || !useAutoTraderStore.getState().config.autoRescue || !(Number.isFinite(price) && price > 0)) {
+        at.addLog({ level: 'SKIP', symbol, message: 'DeepSeek 建议平仓，当前没有可自动救援的明确原持仓或有效报价' });
+        return;
+      }
+      currentPaper.closePosition(target.id, price, '🤖 自动交易 · DeepSeek 建议平仓避险');
+      at.markTraded(symbol);
+      at.addLog({ level: 'EXEC', symbol, message: `🧠 DeepSeek 建议平仓，已平掉原 AI 持仓：${decision.headline}` });
+      return;
+    }
     evaluateNewsForSymbol(item, symbol, '🧠 DeepSeek', decision);
   });
 }
 
 /** 自动交易单次扫描：风控检查 → 清理过期挂单 → 处理新快讯与聪明钱共识 */
 export function runAutoTraderTick(): void {
+  enforceGoal();
   const at = useAutoTraderStore.getState();
   if (!at.running) return;
   at.touchTick();
@@ -344,7 +404,7 @@ export function runAutoTraderTick(): void {
   // 1. 撤销超时未成交的 AI 限价单（对应方案的「逻辑失效条件」）
   const paper = usePaperStore.getState();
   paper.openOrders
-    .filter((o) => o.source === 'AI_AGENT' && now - o.createdAt > cfg.limitOrderTtlMin * 60_000)
+    .filter((o) => o.source === 'AI_AGENT' && (!at.goalMode || o.goalExpiresAt !== undefined) && now - o.createdAt > cfg.limitOrderTtlMin * 60_000)
     .forEach((o) => {
       usePaperStore.getState().cancelOrder(o.id);
       at.addLog({
@@ -359,61 +419,52 @@ export function runAutoTraderTick(): void {
     const maxAgeMs = cfg.newsMaxAgeMin * 60_000;
     const candidates = useNewsStore
       .getState()
-      .items.filter((n) => !useAutoTraderStore.getState().processedKeys[newsKey(n)])
+      .items.filter(n => !n.id.startsWith('cal-focus-') && !n.id.startsWith('sig-') && !at.processedKeys[newsKey(n)]
+        && !at.processedKeys[n.title.trim().toLowerCase()])
       .filter((n) => now - n.publishedAt <= maxAgeMs)
       .sort((a, b) => b.impactScore - a.impactScore);
 
     for (const item of candidates) {
-      useAutoTraderStore.getState().markProcessed(newsKey(item));
-
       if (item.impactScore < cfg.minImpact) continue;
 
       if (item.sentiment === 'NEUTRAL' && !isDeepSeekReady()) {
-        at.addLog({
-          level: 'INFO',
-          message: `高冲击快讯方向不明（${item.impactScore}）「${shortTitle(item)}」，等待盘面脉冲确认方向`,
-        });
+        const key = `neutral:${newsKey(item)}`;
+        if (!useAutoTraderStore.getState().processedKeys[key]) {
+          at.markProcessed(key);
+          at.addLog({
+            level: 'INFO',
+            message: `高冲击快讯方向不明（${item.impactScore}）「${shortTitle(item)}」，等待盘面脉冲确认方向`,
+          });
+        }
         continue;
       }
 
-      at.addLog({
-        level: 'INFO',
-        message: `${isDeepSeekReady() ? '🧠 送交 DeepSeek 研判' : '🦅 捕获快讯'} · 冲击 ${item.impactScore} · ${item.source}「${shortTitle(item)}」`,
-      });
-
       for (const symbol of item.symbols) {
-        if (!useAutoTraderStore.getState().running) return;
-        dispatchToEvaluator(item, symbol, '🦅 宏观猎手');
+        // 兼容升级前按原始标题保存的逐币种记录。
+        if (at.processedKeys[`news:${symbol}:${item.title.trim().toLowerCase()}`]) continue;
+        dispatchToEvaluator(item, symbol, '🦅 宏观猎手', newsSymbolKey(item, symbol),
+          `🦅 捕获快讯 · 冲击 ${item.impactScore} · ${item.source}「${shortTitle(item)}」`);
       }
     }
   }
 
-  // 3. 📈 K 线指标自主巡航：每 3 分钟扫描 BTC/ETH/SOL 15m 真实 K 线与多指标，发现结构即送交 DeepSeek 拍板
+  // 3. 📈 K 线指标自主巡航：每 3 分钟扫描 当前合约及 BTC/ETH/SOL 15m 真实 K 线与多指标，发现结构即送交 DeepSeek 拍板
   if ((cfg.enableTechScanner ?? true) && now - lastTechScanAt >= TECH_SCAN_INTERVAL_MS) {
     lastTechScanAt = now;
     void scanTechnicalSignals().then((signals) => {
       const curAt = useAutoTraderStore.getState();
-      if (!curAt.running || !(curAt.config.enableTechScanner ?? true)) return;
+      if (!signalEnabled('📈 K线巡航') || curAt.startedAt !== at.startedAt) return;
 
       if (signals.length === 0) {
         curAt.addLog({
           level: 'INFO',
-          message: '📈 15m K 线巡航完毕：BTC/ETH/SOL 暂无高胜率指标共振，继续空仓等待',
+          message: '📈 15m K 线巡航完毕：当前合约及 BTC/ETH/SOL 暂无高胜率指标共振，继续空仓等待',
         });
         return;
       }
 
       for (const sig of signals) {
-        if (!useAutoTraderStore.getState().running) return;
-        if (useAutoTraderStore.getState().processedKeys[sig.dedupKey]) continue;
-        useAutoTraderStore.getState().markProcessed(sig.dedupKey);
-
-        curAt.addLog({
-          level: 'INFO',
-          symbol: sig.symbol,
-          message: `📈 捕获 ${sig.summaryText}，${isDeepSeekReady() ? '送交 DeepSeek 最终拍板' : '交由策略引擎评估'}`,
-        });
-        dispatchToEvaluator(sig.signalItem, sig.symbol, '📈 K线巡航');
+        dispatchToEvaluator(sig.signalItem, sig.symbol, '📈 K线巡航', sig.dedupKey, `📈 捕获 ${sig.summaryText}`);
       }
     });
   }
@@ -503,29 +554,28 @@ function startPulseWatcher(): () => void {
       symbols: [symbol],
     });
 
-    const at = useAutoTraderStore.getState();
-    at.markProcessed(newsKey(item));
-    at.addLog({
-      level: 'INFO',
-      symbol,
-      message: `⚡ 盘面脉冲：${seconds} 秒${up ? '上涨' : '下跌'} ${pct}（${eventLabel}），立即推演`,
-    });
-    evaluateNewsForSymbol(item, symbol);
+    dispatchToEvaluator(item, symbol, '🦅 宏观猎手', newsSymbolKey(item, symbol),
+      `⚡ 盘面脉冲：${seconds} 秒${up ? '上涨' : '下跌'} ${pct}（${eventLabel}）`);
   });
 }
 
 /** 在面板挂载期间驱动自动交易：定时扫描快讯 + 实时监听盘面脉冲 */
 export function useAutoTraderRunner(): void {
-  const running = useAutoTraderStore((s) => s.running);
+  const session = useAutoTraderStore((s) => s.running ? s.startedAt ?? 0 : null);
 
   useEffect(() => {
-    if (!running) return;
+    if (session === null) return;
+    const off = usePaperStore.subscribe((book, prev) => {
+      if (book.tradeHistory !== prev.tradeHistory || book.positions !== prev.positions
+        || book.openOrders.length > prev.openOrders.length) enforceGoal();
+    });
     runAutoTraderTick();
     const timer = setInterval(runAutoTraderTick, AUTO_TRADER_TICK_MS);
     const stopPulse = startPulseWatcher();
     return () => {
       clearInterval(timer);
+      off();
       stopPulse();
     };
-  }, [running]);
+  }, [session]);
 }

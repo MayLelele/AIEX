@@ -1,0 +1,109 @@
+.market-whisper,
+.assistant-orb {
+  --signal: var(--ai);
+  --shine: color-mix(in oklab, var(--signal) 58%, var(--foreground));
+  --glow: color-mix(in srgb, var(--signal) 34%, transparent);
+  --edge: color-mix(in srgb, var(--signal) 63%, transparent);
+}
+:is(.market-whisper, .assistant-orb)[data-level='watch'] {
+  --signal: color-mix(in oklch, var(--ai) 64%, var(--sell));
+}
+:is(.market-whisper, .assistant-orb)[data-level='move'] {
+  --signal: var(--warning);
+}
+:is(.market-whisper, .assistant-orb)[data-level='risk'] {
+  --signal: var(--sell);
+}
+.market-whisper {
+  transform-origin: right calc(100% - 28px);
+  border: 1px solid var(--edge);
+  background:
+    radial-gradient(ellipse at 12% 0%, color-mix(in srgb, var(--signal) 10%, transparent), transparent 72%),
+    linear-gradient(
+      110deg,
+      color-mix(in srgb, var(--signal) 6%, var(--card)),
+      color-mix(in srgb, var(--signal) 9%, var(--popover))
+    );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 10%, transparent),
+    inset 0 0 12px -6px var(--glow),
+    0 0 22px -4px var(--glow),
+    0 8px 20px -5px color-mix(in srgb, var(--background) 80%, transparent);
+}
+.market-whisper[data-anchor='left'] {
+  transform-origin: left calc(100% - 28px);
+}
+.market-whisper[data-anchor='center'] {
+  transform-origin: center;
+}
+@media (hover: hover) {
+  .market-whisper:not(:hover):not(:focus-within) .whisper-mute {
+    opacity: 0;
+  }
+}
+.whisper-glint {
+  background: linear-gradient(
+    110deg,
+    transparent 26%,
+    color-mix(in srgb, var(--signal) 16%, transparent),
+    transparent 74%
+  );
+}
+.whisper-beacon {
+  background: var(--shine);
+  color: var(--signal);
+  box-shadow: 0 0 6px 1px var(--edge);
+}
+.whisper-badge,
+.whisper-action {
+  color: color-mix(in oklab, var(--foreground) 84%, var(--signal));
+  background: color-mix(in srgb, var(--signal) 28%, transparent);
+  border: 1px solid color-mix(in srgb, var(--signal) 44%, transparent);
+  box-shadow: inset 0 1px 4px color-mix(in srgb, var(--signal) 18%, transparent);
+}
+.whisper-action:hover {
+  background: var(--glow);
+}
+.whisper-value,
+.whisper-badge > span:first-child {
+  color: var(--shine);
+}
+.assistant-orb {
+  box-shadow: 0 0 14px var(--glow);
+}
+.orb-halo {
+  color: var(--signal);
+  mask-image: radial-gradient(ellipse 45px 55px at 50% 62%, var(--foreground) 69%, transparent);
+  width: 96px;
+  height: 96px;
+  max-width: none;
+  left: -25px;
+  top: -36px;
+}
+.orb-orbit {
+  background: conic-gradient(
+    from 10deg,
+    var(--foreground),
+    var(--signal) 12%,
+    var(--ai) 37%,
+    var(--shine) 57%,
+    var(--ai) 70%,
+    var(--signal) 94%,
+    var(--foreground)
+  );
+  mask-image: radial-gradient(closest-side, transparent 93%, var(--foreground) 98%, transparent);
+}
+.orb-orbit::after {
+  content: '';
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  top: 0;
+  left: 54%;
+  border-radius: 50%;
+  background: var(--foreground);
+  box-shadow: 0 0 4px 2px var(--shine);
+}
+button:hover .assistant-orb {
+  box-shadow: 0 0 17px var(--edge);
+}

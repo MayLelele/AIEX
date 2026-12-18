@@ -1,0 +1,1 @@
+export { TradeNewPage } from './TradeNewPage';

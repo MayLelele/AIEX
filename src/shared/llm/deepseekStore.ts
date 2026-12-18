@@ -84,7 +84,17 @@ export const useDeepSeekStore = create<DeepSeekState>()(
 
 /** 内存缓存（5 分钟内同一币种+同一条新闻+同一持仓状态不重复消耗 Token） */
 const decisionCache = new Map<string, { expiresAt: number; decision: DeepSeekDecision }>();
+const pendingDecisions = new Map<string, Promise<DeepSeekDecision | null>>();
+let configVersion = 0;
 const CACHE_TTL_MS = 5 * 60_000;
+
+useDeepSeekStore.subscribe((next, prev) => {
+  if (next.apiKey === prev.apiKey && next.model === prev.model && next.enabled === prev.enabled) return;
+  configVersion++;
+  pendingDecisions.clear();
+  decisionCache.clear();
+  useDeepSeekStore.setState({ status: 'idle', lastError: null, lastLatencyMs: null });
+});
 
 export function isDeepSeekReady(): boolean {
   const s = useDeepSeekStore.getState();
@@ -136,18 +146,51 @@ export async function analyzeWithDeepSeek(
   const store = useDeepSeekStore.getState();
   if (!store.enabled || !store.apiKey.trim()) return null;
 
-  const posSig = input.symbolPositions.map((p) => `${p.side}:${p.size}`).join(',') || 'FLAT';
-  const newsSig = input.activeNews?.id ?? 'none';
-  const cacheKey = `${store.model}|${input.symbol}|${newsSig}|${posSig}`;
+  const news = input.activeNews;
+  const cacheKey = JSON.stringify([
+    input.symbol,
+    news && [news.id, news.importance, news.sentiment, !!news.aiScored],
+    input.symbolPositions.map(p => [p.id, p.side, p.size, p.entryPrice, p.leverage]),
+    input.smartMoney && [input.smartMoney.dominantSide, input.smartMoney.consensusPct, input.smartMoney.longCount, input.smartMoney.shortCount],
+  ]);
+  const pending = pendingDecisions.get(cacheKey);
+  if (pending) return pending;
 
-  if (!forceRefresh) {
-    const hit = decisionCache.get(cacheKey);
-    if (hit && hit.expiresAt > Date.now()) {
-      return hit.decision;
-    }
+  const now = Date.now();
+  for (const [key, entry] of decisionCache) {
+    if (entry.expiresAt <= now) decisionCache.delete(key);
   }
+  const hit = decisionCache.get(cacheKey);
+  if (!forceRefresh && hit) return hit.decision;
 
+  const version = configVersion;
+  const request = fetchDecision(input, store).then(decision => {
+    if (version !== configVersion) return null;
+    pendingDecisions.delete(cacheKey);
+    decisionCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, decision });
+    useDeepSeekStore.setState(s => ({
+      status: pendingDecisions.size ? 'calling' : 'ok',
+      lastError: null,
+      lastLatencyMs: decision.latencyMs,
+      totalCalls: s.totalCalls + 1,
+    }));
+    return decision;
+  }, (err: unknown) => {
+    if (version === configVersion) {
+      pendingDecisions.delete(cacheKey);
+      useDeepSeekStore.setState({
+        status: pendingDecisions.size ? 'calling' : 'error',
+        lastError: err instanceof Error ? err.message : 'DeepSeek 调用失败',
+      });
+    }
+    return null;
+  });
+  pendingDecisions.set(cacheKey, request);
   useDeepSeekStore.setState({ status: 'calling', lastError: null });
+  return request;
+}
+
+async function fetchDecision(input: DeepSeekContextInput, store: DeepSeekState): Promise<DeepSeekDecision> {
   const t0 = performance.now();
 
   const systemPrompt = `你是机构级加密货币永续合约量化交易决策官。
@@ -168,7 +211,7 @@ export async function analyzeWithDeepSeek(
 }`;
 
   const newsBlock = input.activeNews
-    ? `标题(原文): ${input.activeNews.title}\n标题(中文): ${input.activeNews.titleZh ?? '无'}\n来源: ${input.activeNews.source} | 影响指数: ${input.activeNews.importance}/100`
+    ? `标题(原文): ${input.activeNews.title}\n标题(中文): ${input.activeNews.titleZh ?? '无'}\n来源: ${input.activeNews.source} | 影响指数: ${input.activeNews.importance}/100 | 初评情绪: ${input.activeNews.sentiment}`
     : '当前无特定突发快讯';
 
   const smBlock =
@@ -200,92 +243,78 @@ ${posBlock}
 
 请输出严格 JSON 决策。`;
 
-  try {
-    const body: Record<string, unknown> = {
-      model: store.model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      max_tokens: 360,
-    };
-    // deepseek-chat 支持 temperature 与 json_object；deepseek-reasoner 不强制传 temperature
-    if (store.model === 'deepseek-chat') {
-      body.temperature = 0.2;
-      body.response_format = { type: 'json_object' };
-    }
-
-    const res = await fetch('/proxy-deepseek/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${store.apiKey.trim()}`,
-      },
-      body: JSON.stringify(body),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`DeepSeek HTTP ${res.status}: ${errText.slice(0, 100)}`);
-    }
-
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawContent = json.choices?.[0]?.message?.content ?? '';
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('DeepSeek 未返回有效 JSON');
-
-    const parsed = JSON.parse(jsonMatch[0]) as {
-      action?: string;
-      confidence?: number;
-      suggestedLeverage?: number;
-      headline?: string;
-      reasons?: string[];
-      invalidation?: string;
-    };
-
-    const validActions: DeepSeekAction[] = ['LONG', 'SHORT', 'HOLD', 'CLOSE_POSITION'];
-    const action: DeepSeekAction = validActions.includes(parsed.action as DeepSeekAction)
-      ? (parsed.action as DeepSeekAction)
-      : 'HOLD';
-
-    const rawSuggestedLev = Number(parsed.suggestedLeverage);
-    const suggestedLeverage =
-      Number.isFinite(rawSuggestedLev) && rawSuggestedLev >= 2
-        ? Math.max(2, Math.min(20, Math.round(rawSuggestedLev)))
-        : undefined;
-
-    const latencyMs = Math.round(performance.now() - t0);
-    const decision: DeepSeekDecision = {
-      action,
-      confidence: Math.max(50, Math.min(96, Math.round(Number(parsed.confidence) || 72))),
-      suggestedLeverage,
-      headline: parsed.headline?.trim() || 'DeepSeek 已完成盘面与情报研判',
-      reasons:
-        Array.isArray(parsed.reasons) && parsed.reasons.length > 0
-          ? parsed.reasons.slice(0, 3).map(String)
-          : ['已结合实时新闻语义、盘口与聪明钱综合评估'],
-      invalidation: parsed.invalidation?.trim() || '若关键结构被反向跌破或出现相反重磅消息则失效',
-      model: store.model,
-      latencyMs,
-      createdAt: Date.now(),
-    };
-
-    decisionCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, decision });
-    useDeepSeekStore.setState((s) => ({
-      status: 'ok',
-      lastError: null,
-      lastLatencyMs: latencyMs,
-      totalCalls: s.totalCalls + 1,
-    }));
-
-    return decision;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'DeepSeek 调用失败';
-    useDeepSeekStore.setState({ status: 'error', lastError: msg });
-    return null;
+  const body: Record<string, unknown> = {
+    model: store.model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    max_tokens: 360,
+  };
+  // deepseek-chat 支持 temperature 与 json_object；deepseek-reasoner 不强制传 temperature
+  if (store.model === 'deepseek-chat') {
+    body.temperature = 0.2;
+    body.response_format = { type: 'json_object' };
   }
+
+  const res = await fetch('/proxy-deepseek/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${store.apiKey.trim()}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`DeepSeek HTTP ${res.status}: ${errText.slice(0, 100)}`);
+  }
+
+  const json = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const rawContent = json.choices?.[0]?.message?.content ?? '';
+  const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) throw new Error('DeepSeek 未返回有效 JSON');
+
+  const parsed = JSON.parse(jsonMatch[0]) as {
+    action?: string;
+    confidence?: number;
+    suggestedLeverage?: number;
+    headline?: string;
+    reasons?: string[];
+    invalidation?: string;
+  };
+
+  const validActions: DeepSeekAction[] = ['LONG', 'SHORT', 'HOLD', 'CLOSE_POSITION'];
+  const action: DeepSeekAction = validActions.includes(parsed.action as DeepSeekAction)
+    ? (parsed.action as DeepSeekAction)
+    : 'HOLD';
+
+  const rawSuggestedLev = Number(parsed.suggestedLeverage);
+  const suggestedLeverage =
+    Number.isFinite(rawSuggestedLev) && rawSuggestedLev >= 2
+      ? Math.max(2, Math.min(20, Math.round(rawSuggestedLev)))
+      : undefined;
+
+  const latencyMs = Math.round(performance.now() - t0);
+  const decision: DeepSeekDecision = {
+    action,
+    confidence: Math.max(50, Math.min(96, Math.round(Number(parsed.confidence) || 72))),
+    suggestedLeverage,
+    headline: parsed.headline?.trim() || 'DeepSeek 已完成盘面与情报研判',
+    reasons:
+      Array.isArray(parsed.reasons) && parsed.reasons.length > 0
+        ? parsed.reasons.slice(0, 3).map(String)
+        : ['已结合实时新闻语义、盘口与聪明钱综合评估'],
+    invalidation: parsed.invalidation?.trim() || '若关键结构被反向跌破或出现相反重磅消息则失效',
+    model: store.model,
+    latencyMs,
+    createdAt: Date.now(),
+  };
+
+  return decision;
 }
 
 export interface HeadlineEnrichment {

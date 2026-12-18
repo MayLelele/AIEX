@@ -1,7 +1,9 @@
+import { priceDigits, sizeDigits } from '@/shared/binance/contracts';
 import type { CandleBar, OrderbookLevel, SymbolCode } from '@/shared/binance/types';
 import type { DeepSeekDecision } from '@/shared/llm/deepseekStore';
 import type { NewsItem } from '@/shared/news-feed/newsStore';
-import type { OrderSide, OrderType, Position } from '@/shared/paper-engine/paperStore';
+import { TAKER_FEE_RATE } from '@/shared/paper-engine/paperStore';
+import type { AiEntryDecision, OrderSide, OrderType, Position } from '@/shared/paper-engine/paperStore';
 
 export type PlanActionType = 'OPEN_ORDER' | 'CLOSE_POSITION';
 
@@ -27,6 +29,7 @@ export interface AiStrategyPlan {
   summary: string;
   reasons: string[];
   invalidation: string;
+  entryDecision?: AiEntryDecision;
 }
 
 export interface AiStrategySuite {
@@ -53,6 +56,19 @@ const SIZE_DECIMALS: Record<SymbolCode, number> = {
   ETHUSDT: 3,
   SOLUSDT: 2,
 };
+
+// 按吃单费率预留双边手续费，限价成交也沿用这个保守估算。
+function stopRiskPerUnit(entry: number, stop: number) {
+  return Math.abs(entry - stop) + (entry + stop) * TAKER_FEE_RATE;
+}
+
+export function cappedOrderSize(symbol: SymbolCode, requested: number, entry: number, stop: number | undefined, budget: number) {
+  if (!stop || !(entry > 0 && stop > 0 && entry !== stop && budget > 0)) return 0;
+  const stepScale = 10 ** (sizeDigits(symbol) ?? SIZE_DECIMALS[symbol] ?? 3);
+  const maxSize = (budget - 0.0001) / stopRiskPerUnit(entry, stop); // 两笔手续费各保留四位小数
+  const size = Math.floor(Math.min(requested, maxSize) * stepScale) / stepScale;
+  return Number.isFinite(size) && size > 0 ? size : 0;
+}
 
 /**
  * 基于近 14 根实时 1m K 线计算真实 ATR，并换算为适合 15m~1h 事件波段的防插针波动基准（0.65% ~ 2.2%）
@@ -100,7 +116,7 @@ function sizeByRisk(params: {
   riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
   confidence: number;
   aiSuggestedLeverage?: number;
-}): { size: number; leverage: number; actualRiskUsd: number } {
+}) {
   const {
     symbol,
     entryPrice,
@@ -138,14 +154,25 @@ function sizeByRisk(params: {
   const rawTierLev = Math.max(tier.floor, Math.round(baseLev * tier.mult));
   const leverage = Math.max(2, Math.min(maxLeverage, safeLevByStop, tier.cap, rawTierLev));
 
-  const rawSize = stopDist > 0 ? riskUsd / stopDist : 0;
+  const rawSize = stopDist > 0 ? riskUsd / stopRiskPerUnit(entryPrice, stopLoss) : 0;
   // 同时受可用保证金 30% 单笔上限保护，避免小余额账户超额
   const maxNotional = Math.max(0, availableBalance * 0.3 * leverage);
   const cappedSize = entryPrice > 0 ? Math.min(rawSize, maxNotional / entryPrice) : rawSize;
-  const size = +Math.max(0, cappedSize).toFixed(SIZE_DECIMALS[symbol]);
-  const actualRiskUsd = +(size * stopDist).toFixed(1);
+  const size = cappedOrderSize(symbol, cappedSize, entryPrice, stopLoss, riskUsd);
+  const actualRiskUsd = +(size * stopRiskPerUnit(entryPrice, stopLoss)).toFixed(1);
 
-  return { size, leverage, actualRiskUsd };
+  const explanation: AiEntryDecision['sizing'] = {
+    method: 'risk',
+    riskBudgetUsd: riskUsd,
+    marginCapped: cappedSize < rawSize,
+    baseLeverage: baseLev,
+    baseFromModel: aiSuggestedLeverage !== undefined,
+    tierLeverage: rawTierLev,
+    tierCap: tier.cap,
+    stopCap: safeLevByStop,
+    userCap: maxLeverage,
+  };
+  return { size, leverage, actualRiskUsd, explanation };
 }
 
 /**
@@ -188,7 +215,7 @@ export function generateStrategySuite(params: {
     llmDecision = null,
   } = params;
 
-  const decimals = symbol === 'BTCUSDT' ? 1 : symbol === 'ETHUSDT' ? 2 : 3;
+  const decimals = priceDigits(symbol, lastPrice);
   const round = (v: number) => +v.toFixed(decimals);
 
   // 1. 计算盘面微观动量、10 档盘口买卖压与实时 ATR 波段噪音基准
@@ -233,6 +260,13 @@ export function generateStrategySuite(params: {
   const poweredBy: 'DEEPSEEK' | 'RULE_ENGINE' = llmDecision ? 'DEEPSEEK' : 'RULE_ENGINE';
   const llmHoldAdvice = llmDecision?.action === 'HOLD' ? llmDecision.headline : undefined;
 
+  const directionEvidence = llmDecision?.action === 'LONG' || llmDecision?.action === 'SHORT'
+    ? [llmDecision.headline, ...llmDecision.reasons.slice(0, 2)]
+    : [
+        ...(activeNews ? [activeNews.titleZh ?? activeNews.title] : []),
+        `规则方向评分 ${composite.toFixed(2)}（短线动量 ${techMomentum.toFixed(2)}、盘口贡献 ${(imbalance * 1.6).toFixed(2)}、情报贡献 ${newsBias.toFixed(2)}）。评分为负判为空头，非负判为多头。`,
+      ];
+
   // 3. 持仓定力保护：仅当反向快讯冲击度 >= rescueMinImpact (默认 8.8) 或 DeepSeek 明确要求平仓时才触发危机救援
   const oppositePos =
     llmDecision?.action === 'CLOSE_POSITION'
@@ -268,6 +302,17 @@ export function generateStrategySuite(params: {
       confidence,
       aiSuggestedLeverage: llmDecision?.suggestedLeverage,
     });
+    const hedgeSize = cappedOrderSize(symbol, oppositePos.size, lastPrice, hedgeSl, riskPerTradeUsd);
+    const hedgeInvalidation = '消息证伪或波动率回落至均值以下时，应先平掉对冲单。';
+    const reverseInvalidation = `价格反向突破 ATR 防线 ${hedgeSl} 即刻证伪离场。`;
+    const rescueEvidence = [
+      ...(llmDecision?.action === 'CLOSE_POSITION' ? [llmDecision.headline] : []),
+      ...(activeNews && activeNews.impactScore >= rescueMinImpact
+        ? [`反向情报冲击度 ${activeNews.impactScore}/10，达到救援阈值 ${rescueMinImpact}/10。`]
+        : []),
+      ...directionEvidence,
+    ];
+    const rescueRisk = { confidence, directionEvidence: rescueEvidence, plannedEntry: lastPrice, atrSwingPct, stopAtrMultiple: 1.25, targetR: 2.1 };
 
     return {
       id: `suite-${Date.now()}`,
@@ -318,20 +363,27 @@ export function generateStrategySuite(params: {
           side: dominantSide,
           orderType: 'MARKET',
           entryPrice: lastPrice,
-          size: oppositePos.size,
+          size: hedgeSize,
           leverage: oppositePos.leverage,
           takeProfit: hedgeTp,
           partialTpPrice: hedgePartial,
           stopLoss: hedgeSl,
           stopLossPct: +(atrSwingRatio * 125).toFixed(2),
-          summary: `保留原仓位不割肉，同时开出等量 ${oppositePos.size} ${
+          summary: `保留原仓位不割肉，同时开出 ${hedgeSize} ${
             dominantSide === 'LONG' ? '多单' : '空单'
-          } 锁定当前净值波动，等待事件明朗后解套。`,
+          } 降低当前净值波动，等待事件明朗后解套。`,
           reasons: [
             '避免在情绪极值点直接割在地板价',
             `按当前 ATR 防插针基准 (${atrSwingPct}%) 设置保护线`,
           ],
-          invalidation: '消息证伪或波动率回落至均值以下时，应先平掉对冲单。',
+          invalidation: hedgeInvalidation,
+          entryDecision: {
+            ...rescueRisk,
+            planLabel: '锁仓对冲',
+            invalidation: hedgeInvalidation,
+            sizing: { method: 'hedge', matchedLeverage: oppositePos.leverage },
+            plannedLeverage: oppositePos.leverage,
+          },
         },
         {
           id: 'plan-rescue-reverse',
@@ -357,7 +409,14 @@ export function generateStrategySuite(params: {
               ? `触及 ${hedgePartial} 先落袋 50% 并自动移动剩余止损至保本价`
               : '严格控制单笔最大回撤在设定风控额内',
           ],
-          invalidation: `价格反向突破 ATR 防线 ${hedgeSl} 即刻证伪离场。`,
+          invalidation: reverseInvalidation,
+          entryDecision: {
+            ...rescueRisk,
+            planLabel: '顺势反手追击',
+            invalidation: reverseInvalidation,
+            sizing: revSizing.explanation,
+            plannedLeverage: revSizing.leverage,
+          },
         },
       ],
     };
@@ -375,7 +434,6 @@ export function generateStrategySuite(params: {
     entry: number;
     slAtrMult: number;
     tpRR: number;
-    riskMult: number;
     desc: string;
   }): AiStrategyPlan => {
     const slRatio = atrSwingRatio * opts.slAtrMult;
@@ -388,13 +446,15 @@ export function generateStrategySuite(params: {
       symbol,
       entryPrice: opts.entry,
       stopLoss,
-      riskUsd: riskPerTradeUsd * opts.riskMult,
+      riskUsd: opts.riskLevel === 'LOW' ? riskPerTradeUsd * 0.75 : riskPerTradeUsd,
       maxLeverage,
       availableBalance,
       riskLevel: opts.riskLevel,
       confidence,
       aiSuggestedLeverage: llmDecision?.suggestedLeverage,
     });
+    const invalidation = llmDecision?.invalidation
+      ?? `价格反向突破 ATR 防线 ${stopLoss} 即证伪离场，单笔最大亏损锁定约 ${sizing.actualRiskUsd} USDT。`;
 
     const newsReason = activeNews
       ? `情报联动：${activeNews.tag}「${(activeNews.titleZh ?? activeNews.title).slice(0, 22)}...」(${
@@ -435,9 +495,19 @@ export function generateStrategySuite(params: {
               partialTpPrice ? `；到达 ${partialTpPrice} 自动落袋 50% 并保本` : ''
             }`,
           ],
-      invalidation:
-        llmDecision?.invalidation ??
-        `价格反向突破 ATR 防线 ${stopLoss} 即证伪离场，单笔最大亏损锁定约 ${sizing.actualRiskUsd} USDT。`,
+      invalidation,
+      entryDecision: {
+        planLabel: opts.label,
+        directionEvidence,
+        confidence,
+        plannedEntry: opts.entry,
+        atrSwingPct,
+        stopAtrMultiple: opts.slAtrMult,
+        targetR: opts.tpRR,
+        invalidation: llmDecision?.invalidation ?? `价格反向突破 ATR 防线 ${stopLoss} 即证伪离场。`,
+        sizing: sizing.explanation,
+        plannedLeverage: sizing.leverage,
+      },
     };
   };
 
@@ -469,7 +539,6 @@ export function generateStrategySuite(params: {
         entry: lastPrice,
         slAtrMult: 1.35,
         tpRR: 2.2,
-        riskMult: 1.0,
         desc: `市价${isLong ? '做多' : '做空'}`,
       }),
       buildPlan({
@@ -480,7 +549,6 @@ export function generateStrategySuite(params: {
         entry: limitEntry,
         slAtrMult: 1.25,
         tpRR: 2.4,
-        riskMult: 0.75,
         desc: `回踩 ${limitEntry} 埋伏限价${isLong ? '多单' : '空单'}`,
       }),
       buildPlan({
@@ -491,8 +559,7 @@ export function generateStrategySuite(params: {
         entry: lastPrice,
         slAtrMult: 1.05,
         tpRR: 2.0,
-        riskMult: 1.35,
-        desc: `市价顺势加大风险预算追${isLong ? '多' : '空'}`,
+        desc: `市价顺势追${isLong ? '多' : '空'}`,
       }),
     ],
   };

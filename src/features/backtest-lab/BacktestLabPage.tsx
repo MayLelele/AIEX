@@ -1,924 +1,350 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  BarChart2,
-  BrainCircuit,
-  FlaskConical,
-  Loader2,
+  ChartNoAxesCombined,
+  CircleAlert,
+  History,
+  LoaderCircle,
   Play,
-  ShieldCheck,
-  Sparkles,
-  TrendingDown,
-  TrendingUp,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
-import type { SymbolCode } from '@/shared/binance/types';
-import { cn, formatPrice, formatSignedUsd } from '@/shared/lib/cn';
-import { isDeepSeekReady, useDeepSeekStore } from '@/shared/llm/deepseekStore';
+import { cn, formatSignedUsd, formatUsd } from '@/shared/lib/cn';
+import { runBacktest, type OptimizerCandidate } from './backtestEngine';
 import {
-  BACKTEST_STRATEGIES,
-  type BacktestConfig,
-  type BacktestSummary,
-  DEFAULT_BACKTEST_CONFIG,
-  type OptimizerCandidate,
-  runBacktest,
-  runWalkForwardOptimizer,
-  type StrategyId,
-} from './backtestEngine';
-import {
-  type BacktestInterval,
+  closedBoundary,
   fetchBinanceHistoricalDataset,
+  INTERVAL_MS,
   type HistoricalDataset,
 } from './binanceHistory';
 import { EquityCurveChart } from './EquityCurveChart';
+import { Settings, defaults, valid } from './Settings';
+import { ReportDetails, tabs } from './ReportDetails';
+import { type Report, type Setup, date, pct, ratio, strategy, tone } from './presentation';
 
-const SYMBOLS: SymbolCode[] = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
-const INTERVALS: Array<{ value: BacktestInterval; label: string }> = [
-  { value: '15m', label: '15m' },
-  { value: '1h', label: '1h' },
-  { value: '4h', label: '4h' },
-];
-const DAY_OPTIONS = [
-  { value: 30, label: '近 30 天' },
-  { value: 90, label: '近 90 天' },
-  { value: 180, label: '近 180 天' },
-];
+let recent: Report[] = [];
 
-async function requestDeepSeekQuantAudit(
-  summary: BacktestSummary,
-  cfg: BacktestConfig
-): Promise<string> {
-  const ds = useDeepSeekStore.getState();
-  const strat = BACKTEST_STRATEGIES.find((s) => s.id === summary.strategyId);
-  const worst5 = [...summary.trades]
-    .sort((a, b) => a.netPnl - b.netPnl)
-    .slice(0, 5)
-    .map((t) => `${t.side} 盈亏 ${t.netPnl.toFixed(0)}U (${t.rMultiple.toFixed(2)}R, ${t.exitReason}, ${t.signalNote})`);
-  const best3 = [...summary.trades]
-    .sort((a, b) => b.netPnl - a.netPnl)
-    .slice(0, 3)
-    .map((t) => `${t.side} 盈亏 +${t.netPnl.toFixed(0)}U (${t.rMultiple.toFixed(2)}R, ${t.exitReason})`);
-
-  const prompt = `你是一名极其挑剔、实事求是的量化基金风控总监。请直接犀利地诊断以下币安真实历史回测报告（不要客套、不要夸奖、直接指出盈利或亏损的真正原因和下一步参数/策略改进建议）：
-
-标的：${summary.symbol} | 策略：${strat?.name ?? summary.strategyId}
-回测 K 线数：${summary.barsCount} 根 | 总交易次数：${summary.totalTrades} 笔
-净收益率：${summary.netReturnPct.toFixed(2)}%（同期现货买入持有：${summary.benchmarkReturnPct.toFixed(2)}%）
-真实胜率：${summary.winRatePct.toFixed(1)}%（多头 ${summary.longCount}笔 胜率${summary.longWinRatePct.toFixed(0)}% / 空头 ${summary.shortCount}笔 胜率${summary.shortWinRatePct.toFixed(0)}%）
-盈亏比 (Payoff)：${summary.payoffRatio.toFixed(2)} | 盈利因子 (Profit Factor)：${summary.profitFactor.toFixed(2)}
-单笔数学期望：${summary.expectancyUsd.toFixed(1)} USDT (${summary.expectancyR.toFixed(2)}R)
-最大回撤：-${summary.maxDrawdownPct.toFixed(2)}% | 夏普比率：${summary.sharpeRatio.toFixed(2)}
-总手续费损耗：$${summary.totalFeesUsd.toFixed(0)}
-当前参数：ATR止损 ${cfg.atrStopMult}x | 止盈 ${cfg.tpRewardRatio}R | 单笔风险 ${cfg.riskPerTradePct}% | 1R落袋保本=${cfg.enablePartialTp ? '开启' : '关闭'} | 冷却 ${cfg.cooldownBars} 根
-
-最大亏损 5 笔：${worst5.join('；') || '无'}
-最大盈利 3 笔：${best3.join('；') || '无'}
-
-请按 3 点输出（总字数控制在 260 字以内，直击要害）：
-1. 【核心结论】这套参数能不能上实盘？（看期望值、Profit Factor 和是否跑赢买入持有）
-2. 【失血点诊断】主要亏在胜率、盈亏比、手续费损耗，还是多空不平衡？
-3. 【具体调参建议】给出 2~3 条可直接在这里修改参数验证的动作。`;
-
-  const res = await fetch('/proxy-deepseek/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${ds.apiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model: ds.model,
-      temperature: 0.2,
-      messages: [{ role: 'user', content: prompt }],
-    }),
-  });
-  if (!res.ok) throw new Error(`DeepSeek HTTP ${res.status}`);
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return data.choices?.[0]?.message?.content?.trim() || 'DeepSeek 未返回有效诊断内容。';
+function Overview({ report }: { report: Report }) {
+  const { summary: s, setup } = report;
+  const metrics = [
+    [
+      '净收益率',
+      pct(s.netReturnPct),
+      formatSignedUsd(s.finalEquity - s.initialCapital) + ' USDT',
+      tone(s.netReturnPct),
+    ],
+    ['最大回撤', pct(-s.maxDrawdownPct), '收盘权益', tone(-s.maxDrawdownPct)],
+    ['胜率', s.totalTrades ? s.winRatePct.toFixed(2) + '%' : '—', `${s.winTrades} / ${s.totalTrades}`],
+    ['盈利因子', ratio(s.profitFactor), '总盈利 / 总亏损'],
+    ['成交笔数', s.totalTrades, '已平仓'],
+  ];
+  return (
+    <section className="@container min-w-0 bg-card">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-3 py-4 @lg:px-5">
+        <h2 className="text-lg font-semibold tracking-tight">{s.symbol}</h2>
+        <span className="rounded bg-accent px-1.5 py-0.5 text-[11px]">{setup.interval}</span>
+        <span className="font-medium">{strategy(s.strategyId).name}</span>
+        <div className="flex flex-wrap gap-x-2 text-[11px] text-muted-foreground @2xl:ml-auto">
+          <span title={date(s.startTime) + ' — ' + date(s.endTime)}>
+            {date(s.startTime).slice(0, 10)} — {date(s.endTime).slice(0, 10)}
+          </span>
+          <span>· {s.barsCount.toLocaleString('en-US')} 根</span>
+        </div>
+      </div>
+      <dl className="grid grid-cols-2 gap-y-4 border-b border-border px-3 py-4 @lg:px-5 @xl:grid-cols-[1.4fr_1.2fr_1fr_1fr_.8fr]">
+        {metrics.map(([label, value, sub, color], i) => (
+          <div
+            key={label}
+            className={cn(
+              'min-w-0 @xl:pl-4 @xl:border-l @xl:border-border',
+              !i && 'col-span-2 @xl:col-span-1 @xl:border-0 @xl:pl-0'
+            )}
+          >
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd
+              className={cn(
+                'my-1 text-lg font-semibold leading-7 tracking-tight @3xl:text-[22px]',
+                color,
+                !i && 'text-[26px] @3xl:text-[28px]'
+              )}
+            >
+              {value}
+            </dd>
+            <dd className="text-[11px] text-muted-foreground">{sub}</dd>
+          </div>
+        ))}
+      </dl>
+      {!report.dataset.fundingRates.length && (
+        <p className="px-4 pt-3 text-warning">资金费率不完整，本次未计入资金费。</p>
+      )}
+      {!s.totalTrades && (
+        <p className="px-4 pt-3 text-warning">区间内未触发入场条件。可延长回测区间或更换策略。</p>
+      )}
+      <EquityCurveChart summary={s} />
+      <div className="flex flex-wrap gap-x-5 gap-y-1 border-t border-border px-4 py-3 text-[11px] text-muted-foreground">
+        <span>
+          期末权益{' '}
+          <b key="value" className="text-foreground">
+            {formatUsd(s.finalEquity)} USDT
+          </b>
+        </span>
+        <span>
+          手续费{' '}
+          <b key="value" className="text-foreground">
+            {formatUsd(s.totalFeesUsd)}
+          </b>
+        </span>
+        <span>
+          年化夏普{' '}
+          <b key="value" className="text-foreground">
+            {ratio(s.sharpeRatio)}
+          </b>
+        </span>
+        <span className="ml-auto">截至 {date(s.endTime)}</span>
+      </div>
+    </section>
+  );
 }
 
 export function BacktestLabPage() {
-  const [symbol, setSymbol] = useState<SymbolCode>('BTCUSDT');
-  const [interval, setInterval] = useState<BacktestInterval>('1h');
-  const [days, setDays] = useState<number>(90);
-  const [config, setConfig] = useState<BacktestConfig>(DEFAULT_BACKTEST_CONFIG);
+  const [report, setReport] = useState<Report | undefined>(recent[0]);
+  const [setup, update] = useState<Setup>(report?.setup ?? defaults);
+  const [editing, edit] = useState(false);
+  const [tab, select] = useState(tabs[0]);
+  const [progress, setProgress] = useState<{ label: string; pct: number } | null>(null);
+  const [error, setError] = useState('');
+  const [candidates, setCandidates] = useState<OptimizerCandidate[] | null>(null);
+  const job = useRef<AbortController | null>(null);
+  const worker = useRef<Worker | null>(null);
+  const area = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const busy = !!progress;
+  const dirty = !!report && JSON.stringify(report.setup) !== JSON.stringify(setup);
 
-  const [datasetCache, setDatasetCache] = useState<HistoricalDataset | null>(null);
-  const [datasetKey, setDatasetKey] = useState<string>('');
-
-  const [loading, setLoading] = useState(false);
-  const [progress, setProgress] = useState({ pct: 0, label: '' });
-  const [error, setError] = useState<string | null>(null);
-  const [summary, setSummary] = useState<BacktestSummary | null>(null);
-  const [tradeFilter, setTradeFilter] = useState<'ALL' | 'WIN' | 'LOSS'>('ALL');
-
-  const [auditing, setAuditing] = useState(false);
-  const [auditText, setAuditText] = useState<string | null>(null);
-  const [auditError, setAuditError] = useState<string | null>(null);
-  const [optimizing, setOptimizing] = useState(false);
-  const [optResults, setOptResults] = useState<OptimizerCandidate[] | null>(null);
-
-  const dsReady = isDeepSeekReady();
-  const activeStrategy = BACKTEST_STRATEGIES.find((s) => s.id === config.strategyId)!;
-
-  const ensureDataset = async (): Promise<HistoricalDataset> => {
-    const nextKey = `${symbol}-${interval}-${days}`;
-    if (datasetCache && datasetKey === nextKey) {
-      return datasetCache;
-    }
-    const ds = await fetchBinanceHistoricalDataset(symbol, interval, days, (pct, label) => {
-      setProgress({ pct, label });
-    });
-    setDatasetCache(ds);
-    setDatasetKey(nextKey);
-    return ds;
-  };
-
-  const handleRunBacktest = async (overrideCfg?: BacktestConfig) => {
-    const runCfg = overrideCfg ?? config;
-    setError(null);
-    setAuditText(null);
-    setAuditError(null);
-    setLoading(true);
+  function cancel() {
+    job.current?.abort();
+    worker.current?.terminate();
+    setProgress(null);
+  }
+  function show(r: Report) {
+    setReport(r);
+    update(r.setup);
+    setCandidates(null);
+    select(tabs[0]);
+    setError('');
+    area.current?.scrollTo(0, 0);
+  }
+  async function run(input: Setup, snapshot?: HistoricalDataset) {
+    if (!valid(input)) return;
+    edit(false);
+    cancel();
+    setError('');
+    const controller = new AbortController();
+    job.current = controller;
+    const { signal } = controller;
+    const { symbol, interval, days, config } = input;
+    setProgress({ pct: 2, label: '加载历史行情' });
     try {
-      const ds = await ensureDataset();
-      if (ds.candles.length < 80) {
-        throw new Error(`历史 K 线数量不足（仅 ${ds.candles.length} 根），无法回测`);
-      }
-
-      const result = runBacktest(symbol, ds.candles, ds.fundingRates, runCfg);
-      setSummary(result);
-      setProgress({ pct: 100, label: '回测完成' });
+      const end = closedBoundary(interval);
+      const cached = recent.find(
+        (r) =>
+          r.setup.symbol === symbol &&
+          r.setup.interval === interval &&
+          r.setup.days === days &&
+          r.summary.endTime * 1000 === end &&
+          r.dataset.fundingRates.length
+      )?.dataset;
+      const dataset =
+        snapshot ??
+        cached ??
+        (await fetchBinanceHistoricalDataset(
+          symbol,
+          interval,
+          days,
+          (pct, label) => {
+            if (!signal.aborted) setProgress({ pct, label });
+          },
+          signal,
+          end
+        ));
+      signal.throwIfAborted();
+      const summary = runBacktest(symbol, dataset.candles, dataset.fundingRates, config);
+      const result = { summary, setup: input, dataset, created: Date.now() };
+      recent = [result, ...recent].slice(0, 6);
+      show(result);
     } catch (e) {
-      setError(e instanceof Error ? e.message : '回测执行失败');
+      if (signal.aborted) return;
+      controller.abort();
+      setError(
+        e instanceof Error && /[\u4e00-\u9fff]/.test(e.message)
+          ? e.message
+          : '无法获取币安历史数据，请检查网络后重试。'
+      );
     } finally {
-      setLoading(false);
+      if (job.current === controller) setProgress(null);
     }
-  };
-
-  const handleAutoOptimize = async () => {
-    setError(null);
-    setAuditText(null);
-    setOptimizing(true);
+  }
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (!recent.length && !job.current) void run(defaults);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      job.current?.abort();
+      worker.current?.terminate();
+    };
+  }, []);
+  useEffect(() => {
+    if (editing) dialog.current?.showModal();
+    else dialog.current?.close();
+  }, [editing]);
+  function optimize() {
+    if (!report || busy) return;
+    setError('');
+    setProgress({ label: '训练并验证参数组合', pct: 0 });
+    const fail = () => {
+      cancel();
+      setError('寻优失败，请重新运行回测。');
+    };
     try {
-      const ds = await ensureDataset();
-      if (ds.candles.length < 180) {
-        throw new Error(
-          `当前 K 线仅 ${ds.candles.length} 根，建议选择「近 90 天」或「1h / 15m」周期以便做 70%/30% 样本外盲测`
-        );
-      }
-      setProgress({ pct: 95, label: '正在遍历 5 大策略 × 参数组合并做 30% 盲测...' });
-      const candidates = runWalkForwardOptimizer(symbol, ds.candles, ds.fundingRates, config);
-      setOptResults(candidates);
-      if (candidates[0]) {
-        setConfig(candidates[0].config);
-        const full = runBacktest(symbol, ds.candles, ds.fundingRates, candidates[0].config);
-        setSummary(full);
-      }
-      setProgress({ pct: 100, label: '自动寻优与盲测完成' });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '自动寻优失败');
-    } finally {
-      setOptimizing(false);
+      const task = new Worker(new URL('./optimizer.worker.ts', import.meta.url), { type: 'module' });
+      worker.current = task;
+      task.onmessage = ({ data }: MessageEvent<OptimizerCandidate[]>) => {
+        setCandidates(data);
+        select(tabs[2]);
+        cancel();
+      };
+      task.onerror = fail;
+      task.postMessage({ dataset: report.dataset, config: report.setup.config });
+    } catch {
+      fail();
     }
-  };
-
-  const handleRunAudit = async () => {
-    if (!summary) return;
-    if (!dsReady) {
-      setAuditError('请先在交易台右上角配置 DeepSeek API Key，再来使用 AI 量化诊断。');
-      return;
-    }
-    setAuditing(true);
-    setAuditError(null);
-    try {
-      const text = await requestDeepSeekQuantAudit(summary, config);
-      setAuditText(text);
-    } catch (e) {
-      setAuditError(e instanceof Error ? e.message : 'DeepSeek 诊断失败');
-    } finally {
-      setAuditing(false);
-    }
-  };
-
-  const filteredTrades = (summary?.trades ?? []).filter((t) => {
-    if (tradeFilter === 'WIN') return t.netPnl > 0;
-    if (tradeFilter === 'LOSS') return t.netPnl <= 0;
-    return true;
-  });
-
+  }
+  const settings = (
+    <Settings
+      setup={setup}
+      update={update}
+      busy={busy}
+      dirty={dirty}
+      run={() => void run(setup)}
+      close={() => edit(false)}
+    />
+  );
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-[1920px] flex-1 gap-3 overflow-hidden p-3">
-      {/* ─── 左侧：策略与参数配置面板 ─── */}
-      <aside className="flex w-[320px] shrink-0 flex-col gap-3 overflow-y-auto rounded-xl border border-border bg-card p-3.5">
-        <div className="flex items-center justify-between border-b border-border pb-2.5">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-ai/15 text-ai ring-1 ring-ai/30">
-              <FlaskConical className="h-4 w-4" />
-            </div>
-            <div>
-              <h1 className="text-xs font-semibold text-foreground">策略回测实验室</h1>
-              <p className="text-[10px] text-muted-foreground">币安真实历史 K 线 · 无未来函数</p>
-            </div>
-          </div>
-        </div>
-
-        {/* 标的 + 周期 + 时间范围 */}
-        <div className="space-y-2.5">
-          <div>
-            <div className="mb-1 text-[10px] font-medium text-muted-foreground">回测标的</div>
-            <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted/80 p-1 ring-1 ring-border">
-              {SYMBOLS.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => setSymbol(s)}
-                  className={cn(
-                    'rounded-md py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                    symbol === s
-                      ? 'bg-secondary text-foreground ring-1 ring-input'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {s.replace('USDT', '')}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <div className="mb-1 text-[10px] font-medium text-muted-foreground">K 线周期</div>
-              <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted/80 p-1 ring-1 ring-border">
-                {INTERVALS.map((iv) => (
-                  <button
-                    key={iv.value}
-                    type="button"
-                    onClick={() => setInterval(iv.value)}
-                    className={cn(
-                      'rounded py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                      interval === iv.value
-                        ? 'bg-secondary text-buy'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    {iv.label}
-                  </button>
-                ))}
+    <main className="font-tabular flex min-h-0 flex-1 flex-col text-xs [&_button:enabled]:cursor-pointer [&_button:disabled]:opacity-40 [&_select]:cursor-pointer">
+      <header className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-3 sm:px-5">
+        <ChartNoAxesCombined size={19} className="hidden text-buy sm:block" />
+        <h1 className="text-base font-semibold">策略回测</h1>
+        <span className="hidden border-l border-border pl-3 text-muted-foreground sm:ml-2 sm:inline">
+          币安 U 本位永续 · 历史模拟
+        </span>
+        <button
+          className="ml-auto hidden items-center gap-1.5 text-muted-foreground hover:text-foreground sm:flex"
+          disabled={!report}
+          onClick={() => {
+            select(tabs[3]);
+            details.current?.scrollIntoView({ block: 'start' });
+          }}
+        >
+          <History key="history" size={15} />
+          运行记录
+        </button>
+        <button
+          className="ml-auto flex items-center gap-1.5 rounded-md border border-border px-2 py-2 sm:ml-2 min-[960px]:hidden"
+          disabled={busy}
+          onClick={() => edit(true)}
+        >
+          <SlidersHorizontal key="settings" size={14} />
+          策略配置
+        </button>
+        <button
+          className="rounded-md bg-foreground p-2 text-background min-[960px]:hidden"
+          aria-label="运行回测"
+          disabled={busy || !valid(setup)}
+          onClick={() => void run(setup)}
+        >
+          <Play size={14} fill="currentColor" />
+        </button>
+      </header>
+      <div className="flex min-h-0 flex-1 gap-1.5 pt-1.5">
+        <div className="min-w-0 flex-1 overflow-y-auto pb-20" ref={area}>
+          {progress && (
+            <div role="status" className="sticky top-0 z-10 flex items-center gap-2 bg-popover p-4">
+              <LoaderCircle size={16} />
+              {progress.label} {progress.pct > 0 && progress.pct + '%'}
+              <button onClick={cancel} className="ml-auto flex items-center gap-1">
+                <X key="cancel" size={14} />
+                取消
+              </button>
+              <div className="absolute inset-x-0 bottom-0 h-0.5 bg-accent">
+                <div className="h-full bg-buy" style={{ width: progress.pct + '%' }} />
               </div>
             </div>
-
-            <div>
-              <div className="mb-1 text-[10px] font-medium text-muted-foreground">历史回看</div>
-              <select
-                value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
-                className="w-full rounded-lg bg-muted/80 px-2.5 py-1.5 text-[11px] text-foreground ring-1 ring-border focus:outline-none"
-              >
-                {DAY_OPTIONS.map((d) => (
-                  <option key={d.value} value={d.value}>
-                    {d.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
-
-        {/* 策略选择 */}
-        <div className="space-y-1.5">
-          <div className="text-[10px] font-medium text-muted-foreground">基准策略模板</div>
-          <div className="space-y-1.5">
-            {BACKTEST_STRATEGIES.map((s) => {
-              const active = config.strategyId === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() =>
-                    setConfig((prev) => ({ ...prev, strategyId: s.id as StrategyId }))
-                  }
-                  className={cn(
-                    'w-full rounded-lg border p-2.5 text-left transition-colors cursor-pointer',
-                    active
-                      ? 'border-ai/60 bg-ai/10'
-                      : 'border-border bg-muted/40 hover:bg-muted/80'
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-foreground">{s.name}</span>
-                    <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[9px] text-muted-foreground">
-                      {s.style}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
-                    {s.targetProfile}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-          <p className="rounded-md bg-muted/50 p-2 text-[10px] leading-relaxed text-muted-foreground">
-            {activeStrategy.description}
-          </p>
-        </div>
-
-        {/* 风控与交易成本参数 */}
-        <div className="space-y-2 border-t border-border pt-2.5">
-          <div className="text-[10px] font-medium text-muted-foreground">
-            风控与真实成本参数（可实时调参重跑）
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-[11px]">
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-muted-foreground">ATR 止损倍数</span>
-              <input
-                type="number"
-                step={0.1}
-                min={0.8}
-                max={4}
-                value={config.atrStopMult}
-                onChange={(e) =>
-                  setConfig((p) => ({ ...p, atrStopMult: parseFloat(e.target.value) || 1.8 }))
-                }
-                className="rounded-md bg-background/80 px-2 py-1 text-foreground ring-1 ring-border font-tabular"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-muted-foreground">止盈盈亏比 (R)</span>
-              <input
-                type="number"
-                step={0.1}
-                min={1}
-                max={6}
-                value={config.tpRewardRatio}
-                onChange={(e) =>
-                  setConfig((p) => ({ ...p, tpRewardRatio: parseFloat(e.target.value) || 2.2 }))
-                }
-                className="rounded-md bg-background/80 px-2 py-1 text-foreground ring-1 ring-border font-tabular"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-muted-foreground">单笔最大风险 (%)</span>
-              <input
-                type="number"
-                step={0.5}
-                min={0.2}
-                max={5}
-                value={config.riskPerTradePct}
-                onChange={(e) =>
-                  setConfig((p) => ({ ...p, riskPerTradePct: parseFloat(e.target.value) || 1.5 }))
-                }
-                className="rounded-md bg-background/80 px-2 py-1 text-foreground ring-1 ring-border font-tabular"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-muted-foreground">平仓冷却 (根 K 线)</span>
-              <input
-                type="number"
-                step={1}
-                min={0}
-                max={48}
-                value={config.cooldownBars}
-                onChange={(e) =>
-                  setConfig((p) => ({ ...p, cooldownBars: parseInt(e.target.value, 10) || 0 }))
-                }
-                className="rounded-md bg-background/80 px-2 py-1 text-foreground ring-1 ring-border font-tabular"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-muted-foreground">单边手续费 (%)</span>
-              <input
-                type="number"
-                step={0.01}
-                min={0}
-                max={0.2}
-                value={config.feeRatePct}
-                onChange={(e) =>
-                  setConfig((p) => ({ ...p, feeRatePct: parseFloat(e.target.value) || 0 }))
-                }
-                className="rounded-md bg-background/80 px-2 py-1 text-foreground ring-1 ring-border font-tabular"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] text-muted-foreground">单边滑点 (%)</span>
-              <input
-                type="number"
-                step={0.01}
-                min={0}
-                max={0.2}
-                value={config.slippagePct}
-                onChange={(e) =>
-                  setConfig((p) => ({ ...p, slippagePct: parseFloat(e.target.value) || 0 }))
-                }
-                className="rounded-md bg-background/80 px-2 py-1 text-foreground ring-1 ring-border font-tabular"
-              />
-            </label>
-          </div>
-
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-[10px] text-muted-foreground">撮合方式预设</span>
-            <div className="flex gap-1 text-[10px]">
-              <button
-                type="button"
-                onClick={() => setConfig((p) => ({ ...p, feeRatePct: 0.02, slippagePct: 0 }))}
-                className={cn(
-                  'rounded px-1.5 py-0.5 ring-1 transition cursor-pointer',
-                  config.feeRatePct <= 0.02 && config.slippagePct === 0
-                    ? 'bg-buy/15 text-buy ring-buy/40'
-                    : 'bg-muted/60 text-muted-foreground ring-border'
-                )}
-              >
-                Maker 挂单 (0.02%)
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfig((p) => ({ ...p, feeRatePct: 0.04, slippagePct: 0.02 }))}
-                className={cn(
-                  'rounded px-1.5 py-0.5 ring-1 transition cursor-pointer',
-                  config.feeRatePct >= 0.04
-                    ? 'bg-warning/15 text-warning ring-warning/40'
-                    : 'bg-muted/60 text-muted-foreground ring-border'
-                )}
-              >
-                Taker 市价 (0.06%)
+          )}
+          {error && (
+            <div
+              role="alert"
+              className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover p-4 text-warning"
+            >
+              <CircleAlert size={16} />
+              {error}
+              {report && <span>下方保留上次报告</span>}
+              <button disabled={!valid(setup)} className="ml-auto underline" onClick={() => void run(setup)}>
+                重试
               </button>
             </div>
-          </div>
-
-          <label className="flex items-center gap-2 pt-1 text-[11px] text-buy cursor-pointer">
-            <input
-              type="checkbox"
-              checked={config.enablePartialTp}
-              onChange={(e) => setConfig((p) => ({ ...p, enablePartialTp: e.target.checked }))}
-              className="accent-buy"
-            />
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>开启 1R 落袋 50% + 移动保本止损</span>
-          </label>
-        </div>
-
-        {/* 一键自动寻优 + 单次运行 */}
-        <div className="mt-auto space-y-2">
-          <button
-            type="button"
-            onClick={() => void handleAutoOptimize()}
-            disabled={loading || optimizing}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-ai/20 py-2.5 text-xs font-semibold text-ai ring-1 ring-ai/45 transition hover:bg-ai/30 disabled:opacity-60 cursor-pointer"
-          >
-            {optimizing ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>自动寻优 + 30% 盲测中...</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>一键自动寻优 + 盲测防过拟合</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleRunBacktest()}
-            disabled={loading || optimizing}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-2 text-xs font-semibold text-primary-foreground transition hover:bg-primary/90 disabled:opacity-60 cursor-pointer"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>
-                  {progress.label || '回测中...'} ({progress.pct}%)
-                </span>
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5" />
-                <span>按当前参数运行回测</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {error && (
-          <div className="flex items-start gap-1.5 rounded-lg border border-sell/40 bg-sell/10 p-2 text-[11px] text-sell">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-      </aside>
-
-      {/* ─── 右侧主区：量化指标 + 权益曲线 + DeepSeek 诊断 + 逐笔账单 ─── */}
-      <main className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5">
-        {/* 6 大核心量化 KPI */}
-        <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-6">
-          <div className="rounded-xl border border-border bg-card p-3">
-            <div className="text-[10px] text-muted-foreground">净收益率 / 基准</div>
-            <div
-              className={cn(
-                'mt-1 text-lg font-bold font-tabular',
-                !summary
-                  ? 'text-muted-foreground'
-                  : summary.netReturnPct >= 0
-                    ? 'text-buy'
-                    : 'text-sell'
-              )}
-            >
-              {summary
-                ? `${summary.netReturnPct >= 0 ? '+' : ''}${summary.netReturnPct.toFixed(2)}%`
-                : '--'}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground font-tabular">
-              持有现货：
-              {summary
-                ? `${summary.benchmarkReturnPct >= 0 ? '+' : ''}${summary.benchmarkReturnPct.toFixed(1)}%`
-                : '--'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-3">
-            <div className="text-[10px] text-muted-foreground">真实胜率 / 盈亏比</div>
-            <div className="mt-1 flex items-baseline gap-1.5 font-tabular">
-              <span className="text-lg font-bold text-foreground">
-                {summary ? `${summary.winRatePct.toFixed(1)}%` : '--'}
-              </span>
-              <span className="text-xs font-semibold text-ai">
-                {summary ? `${summary.payoffRatio.toFixed(2)}:1` : ''}
-              </span>
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground font-tabular">
-              {summary ? `${summary.winTrades} 胜 / ${summary.lossTrades} 负` : '等待回测'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-3">
-            <div className="text-[10px] text-muted-foreground">盈利因子 (Profit Factor)</div>
-            <div
-              className={cn(
-                'mt-1 text-lg font-bold font-tabular',
-                !summary
-                  ? 'text-muted-foreground'
-                  : summary.profitFactor >= 1.4
-                    ? 'text-buy'
-                    : summary.profitFactor >= 1
-                      ? 'text-warning'
-                      : 'text-sell'
-              )}
-            >
-              {summary ? summary.profitFactor.toFixed(2) : '--'}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground">
-              {summary
-                ? summary.profitFactor >= 1.5
-                  ? '优秀（具备实盘研究价值）'
-                  : summary.profitFactor >= 1
-                    ? '勉强打平，需优化'
-                    : '负期望（实盘必亏）'
-                : '> 1.5 才算靠谱'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-3">
-            <div className="text-[10px] text-muted-foreground">单笔数学期望</div>
-            <div
-              className={cn(
-                'mt-1 text-lg font-bold font-tabular',
-                !summary
-                  ? 'text-muted-foreground'
-                  : summary.expectancyUsd >= 0
-                    ? 'text-buy'
-                    : 'text-sell'
-              )}
-            >
-              {summary ? formatSignedUsd(summary.expectancyUsd) : '--'}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground font-tabular">
-              {summary ? `每笔平均 ${summary.expectancyR >= 0 ? '+' : ''}${summary.expectancyR.toFixed(2)}R` : 'E = 胜率×均盈 - 败率×均亏'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-3">
-            <div className="text-[10px] text-muted-foreground">最大回撤 (Max DD)</div>
-            <div className="mt-1 text-lg font-bold text-sell font-tabular">
-              {summary ? `-${summary.maxDrawdownPct.toFixed(2)}%` : '--'}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground font-tabular">
-              夏普比率：{summary ? summary.sharpeRatio.toFixed(2) : '--'}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-border bg-card p-3">
-            <div className="text-[10px] text-muted-foreground">手续费损耗 / 交易频次</div>
-            <div className="mt-1 text-lg font-bold text-warning font-tabular">
-              {summary ? `-$${summary.totalFeesUsd.toFixed(0)}` : '--'}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted-foreground font-tabular">
-              {summary ? `共 ${summary.totalTrades} 笔 · ${summary.barsCount} 根 K 线` : '含双边 Taker 费'}
-            </div>
-          </div>
-        </div>
-
-        {/* 一键自动寻优 + 样本外盲测排行榜 */}
-        {optResults && (
-          <section className="rounded-xl border border-ai/35 bg-card p-3.5">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <Sparkles className="h-4 w-4 text-ai" />
-                <span>
-                  自动寻优结果（前 70% 训练集寻优 → 后 30% 样本外盲测防过拟合）
-                </span>
+          )}
+          {dirty && <p className="bg-muted p-2 text-warning min-[960px]:hidden">参数已修改，报告尚未更新</p>}
+          {report ? (
+            <div className="space-y-1.5">
+              <Overview key={report.created} report={report} />
+              <div ref={details}>
+                <ReportDetails
+                  key={report.created}
+                  report={report}
+                  history={recent}
+                  restore={show}
+                  tab={tab}
+                  select={select}
+                  optimize={optimize}
+                  busy={busy}
+                  candidates={candidates}
+                  apply={(c) => void run({ ...report.setup, config: c.config }, report.dataset)}
+                />
               </div>
-              <span className="text-[10px] text-muted-foreground">
-                {optResults.some((r) => r.passedOos)
-                  ? `找到 ${optResults.filter((r) => r.passedOos).length} 组通过盲测的组合，点右侧「应用」查看曲线`
-                  : '当前周期下所有组合均未通过盲测（说明该周期偏随机震荡，建议切 4h 或近 90~180 天）'}
-              </span>
-            </div>
-
-            <div className="overflow-x-auto font-tabular">
-              <table className="w-full border-collapse text-left text-[11px]">
-                <thead className="border-b border-border text-[10px] text-muted-foreground">
-                  <tr>
-                    <th className="py-1.5 pr-2">策略 &amp; 参数</th>
-                    <th className="py-1.5 pr-2 text-right">训练集(70%)</th>
-                    <th className="py-1.5 pr-2 text-right">盲测集(30%)</th>
-                    <th className="py-1.5 pr-2 text-right">盲测胜率 / PF</th>
-                    <th className="py-1.5 pr-2 text-right">全周期净收益</th>
-                    <th className="py-1.5 pr-2 text-center">盲测判定</th>
-                    <th className="py-1.5 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {optResults.map((cand) => (
-                    <tr key={cand.rank} className="hover:bg-muted/40">
-                      <td className="py-1.5 pr-2">
-                        <div className="font-medium text-foreground">{cand.strategyName}</div>
-                        <div className="text-[10px] text-muted-foreground">
-                          ATR {cand.config.atrStopMult}x · 止盈 {cand.config.tpRewardRatio}R ·{' '}
-                          {cand.config.enablePartialTp ? '1R落袋保本' : '全仓持盈'}
-                        </div>
-                      </td>
-                      <td
-                        className={cn(
-                          'py-1.5 pr-2 text-right',
-                          cand.inSampleReturnPct >= 0 ? 'text-buy' : 'text-sell'
-                        )}
-                      >
-                        {cand.inSampleReturnPct >= 0 ? '+' : ''}
-                        {cand.inSampleReturnPct.toFixed(1)}% ({cand.inSampleTrades}笔)
-                      </td>
-                      <td
-                        className={cn(
-                          'py-1.5 pr-2 text-right font-semibold',
-                          cand.oosReturnPct >= 0 ? 'text-buy' : 'text-sell'
-                        )}
-                      >
-                        {cand.oosReturnPct >= 0 ? '+' : ''}
-                        {cand.oosReturnPct.toFixed(1)}% ({cand.oosTrades}笔)
-                      </td>
-                      <td className="py-1.5 pr-2 text-right text-foreground">
-                        {cand.oosWinRatePct.toFixed(0)}% / {cand.oosPF.toFixed(2)}
-                      </td>
-                      <td
-                        className={cn(
-                          'py-1.5 pr-2 text-right font-semibold',
-                          cand.fullReturnPct >= 0 ? 'text-buy' : 'text-sell'
-                        )}
-                      >
-                        {cand.fullReturnPct >= 0 ? '+' : ''}
-                        {cand.fullReturnPct.toFixed(1)}%
-                      </td>
-                      <td className="py-1.5 pr-2 text-center">
-                        <span
-                          className={cn(
-                            'rounded px-1.5 py-0.5 text-[10px] font-medium',
-                            cand.passedOos
-                              ? 'bg-buy/15 text-buy'
-                              : 'bg-sell/15 text-sell'
-                          )}
-                        >
-                          {cand.passedOos ? '通过盲测' : '盲测未过'}
-                        </span>
-                      </td>
-                      <td className="py-1.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfig(cand.config);
-                            void handleRunBacktest(cand.config);
-                          }}
-                          className="rounded bg-secondary px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-ai/20 hover:text-ai cursor-pointer"
-                        >
-                          应用
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
-
-        {/* 权益曲线与水下回撤图 */}
-        <section className="flex flex-col rounded-xl border border-border bg-card p-3.5">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-              <BarChart2 className="h-4 w-4 text-buy" />
-              <span>权益曲线 &amp; 水下回撤（绿/红实线 = 策略净值 · 灰虚线 = 现货买入持有）</span>
-            </div>
-            {summary && (
-              <div className="flex items-center gap-3 text-[11px] text-muted-foreground font-tabular">
-                <span className="inline-flex items-center gap-1 text-buy">
-                  <TrendingUp className="h-3.5 w-3.5" />
-                  多头 {summary.longCount} 笔 ({summary.longWinRatePct.toFixed(0)}%)
-                </span>
-                <span className="inline-flex items-center gap-1 text-sell">
-                  <TrendingDown className="h-3.5 w-3.5" />
-                  空头 {summary.shortCount} 笔 ({summary.shortWinRatePct.toFixed(0)}%)
-                </span>
-              </div>
-            )}
-          </div>
-          <div className="h-[260px] w-full">
-            <EquityCurveChart
-              points={summary?.equityCurve ?? []}
-              initialCapital={config.initialCapital}
-            />
-          </div>
-        </section>
-
-        {/* DeepSeek 量化风控总监犀利诊断 */}
-        <section className="rounded-xl border border-border bg-card p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-              <BrainCircuit className="h-4 w-4 text-ai" />
-              <span>DeepSeek 量化风控诊断（挑刺与调参建议）</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void handleRunAudit()}
-              disabled={!summary || auditing}
-              className="flex items-center gap-1.5 rounded-lg bg-ai/15 px-3 py-1.5 text-[11px] font-semibold text-ai ring-1 ring-ai/35 transition hover:bg-ai/25 disabled:opacity-50 cursor-pointer"
-            >
-              {auditing ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>DeepSeek 正在复盘...</span>
-                </>
-              ) : (
-                <span>让 DeepSeek 诊断这份回测</span>
-              )}
-            </button>
-          </div>
-
-          {auditError && <p className="mt-2 text-xs text-sell">{auditError}</p>}
-          {auditText ? (
-            <div className="mt-2.5 whitespace-pre-wrap rounded-lg border border-ai/25 bg-ai/[0.06] p-3 text-xs leading-relaxed text-foreground">
-              {auditText}
             </div>
           ) : (
-            <p className="mt-1.5 text-[11px] text-muted-foreground">
-              跑完一次回测后，点击右侧按钮把真实胜率、盈亏比、最大亏损单和手续费损耗交给 DeepSeek，直接指出能不能上实盘、亏在哪里、该调哪个参数。
-            </p>
-          )}
-        </section>
-
-        {/* 完整逐笔历史成交审计表 */}
-        <section className="flex min-h-[240px] flex-1 flex-col rounded-xl border border-border bg-card p-3.5">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-foreground">
-              逐笔回测成交记录 ({filteredTrades.length})
-            </span>
-            <div className="flex items-center gap-1 rounded-md bg-muted/80 p-0.5 text-[10px]">
-              {(['ALL', 'WIN', 'LOSS'] as const).map((tab) => (
+            <div className="flex min-h-80 flex-col items-center justify-center gap-4 bg-card p-5 text-center">
+              <ChartNoAxesCombined className="text-muted-foreground" size={36} />
+              <div className="text-base font-semibold">
+                {setup.symbol} · {setup.interval} · {setup.days} 天
+              </div>
+              <p className="text-muted-foreground">
+                {strategy(setup.config.strategyId).name} ·{' '}
+                {((setup.days * 86400000) / INTERVAL_MS[setup.interval]).toLocaleString('en-US')} 根
+              </p>
+              {!busy && (
                 <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setTradeFilter(tab)}
-                  className={cn(
-                    'rounded px-2 py-0.5 font-medium transition cursor-pointer',
-                    tradeFilter === tab
-                      ? 'bg-secondary text-foreground'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
+                  disabled={!valid(setup)}
+                  className="rounded-md bg-foreground px-5 py-2 text-background"
+                  onClick={() => void run(setup)}
                 >
-                  {tab === 'ALL' ? '全部' : tab === 'WIN' ? '盈利单' : '亏损单'}
+                  运行回测
                 </button>
-              ))}
+              )}
             </div>
-          </div>
-
-          <div className="flex-1 overflow-auto font-tabular">
-            <table className="w-full border-collapse text-left text-[11px]">
-              <thead className="sticky top-0 bg-card text-[10px] text-muted-foreground">
-                <tr className="border-b border-border">
-                  <th className="py-1.5 pr-2">#</th>
-                  <th className="py-1.5 pr-2">方向</th>
-                  <th className="py-1.5 pr-2">入场时间</th>
-                  <th className="py-1.5 pr-2">入场 / 出场价</th>
-                  <th className="py-1.5 pr-2">离场原因</th>
-                  <th className="py-1.5 pr-2 text-right">净盈亏</th>
-                  <th className="py-1.5 pr-2 text-right">R 倍数</th>
-                  <th className="py-1.5 text-right">手续费</th>
-                  <th className="py-1.5 pl-3">信号依据</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/50">
-                {filteredTrades.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-10 text-center text-muted-foreground">
-                      {summary ? '该筛选下暂无记录' : '尚未运行回测'}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredTrades.map((t) => (
-                    <tr key={t.id} className="hover:bg-muted/40">
-                      <td className="py-1.5 pr-2 text-muted-foreground">{t.id}</td>
-                      <td className="py-1.5 pr-2">
-                        <span
-                          className={cn(
-                            'rounded px-1.5 py-0.5 text-[10px] font-semibold',
-                            t.side === 'LONG'
-                              ? 'bg-buy/15 text-buy'
-                              : 'bg-sell/15 text-sell'
-                          )}
-                        >
-                          {t.side === 'LONG' ? '做多' : '做空'}
-                        </span>
-                      </td>
-                      <td className="py-1.5 pr-2 text-muted-foreground whitespace-nowrap">
-                        {new Date(t.entryTime * 1000).toLocaleString('zh-CN', {
-                          month: '2-digit',
-                          day: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          hour12: false,
-                        })}
-                      </td>
-                      <td className="py-1.5 pr-2 whitespace-nowrap text-foreground">
-                        {formatPrice(t.entryPrice, symbol)} → {formatPrice(t.exitPrice, symbol)}
-                      </td>
-                      <td className="py-1.5 pr-2">
-                        <span
-                          className={cn(
-                            'rounded px-1.5 py-0.5 text-[10px]',
-                            t.exitReason === 'TP' || t.exitReason === 'TRAIL'
-                              ? 'bg-buy/15 text-buy'
-                              : t.exitReason === 'BREAKEVEN'
-                                ? 'bg-ai/15 text-ai'
-                                : t.exitReason === 'SL'
-                                  ? 'bg-sell/15 text-sell'
-                                  : 'bg-secondary text-muted-foreground'
-                          )}
-                        >
-                          {t.exitReason === 'TP'
-                            ? '止盈'
-                            : t.exitReason === 'TRAIL'
-                              ? '移动追踪止盈'
-                              : t.exitReason === 'BREAKEVEN'
-                                ? '1R落袋+保本'
-                                : t.exitReason === 'SL'
-                                  ? '止损'
-                                  : '期末平仓'}
-                        </span>
-                      </td>
-                      <td
-                        className={cn(
-                          'py-1.5 pr-2 text-right font-semibold whitespace-nowrap',
-                          t.netPnl >= 0 ? 'text-buy' : 'text-sell'
-                        )}
-                      >
-                        {formatSignedUsd(t.netPnl)}
-                      </td>
-                      <td
-                        className={cn(
-                          'py-1.5 pr-2 text-right whitespace-nowrap',
-                          t.rMultiple >= 0 ? 'text-buy' : 'text-sell'
-                        )}
-                      >
-                        {t.rMultiple >= 0 ? '+' : ''}
-                        {t.rMultiple.toFixed(2)}R
-                      </td>
-                      <td className="py-1.5 pr-2 text-right text-muted-foreground whitespace-nowrap">
-                        -${t.feePaid.toFixed(1)}
-                      </td>
-                      <td className="max-w-[240px] truncate py-1.5 pl-3 text-muted-foreground">
-                        {t.signalNote}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </main>
-    </div>
+          )}
+        </div>
+        <aside className="hidden w-[300px] shrink-0 min-[960px]:block xl:w-[332px]">{settings}</aside>
+      </div>
+      <dialog
+        ref={dialog}
+        onCancel={() => edit(false)}
+        onClose={() => edit(false)}
+        className="m-auto h-[min(90dvh,840px)] w-[min(94vw,400px)] rounded-xl border border-border bg-card text-foreground backdrop:bg-background/80"
+      >
+        {editing && settings}
+      </dialog>
+    </main>
   );
 }

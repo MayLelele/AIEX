@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { GlassInput } from '@/components/liquid-glass/glass-input';
+import { GlassButton, GlassTabs, GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, SlidersHorizontal } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useMarketStore } from '@/shared/binance/marketStore';
@@ -10,7 +12,13 @@ const LEVERAGE_PRESETS = [5, 10, 20, 50, 100];
 const SIZE_PCTS = [0.25, 0.5, 0.75, 1];
 const EXPANDED_STORAGE_KEY = 'ai-futures-trade-panel-expanded';
 
-export function TradePanel() {
+export function TradePanel({
+  alwaysExpanded = false,
+  embedded = false,
+}: {
+  alwaysExpanded?: boolean;
+  embedded?: boolean;
+}) {
   const activeSymbol = useMarketStore((s) => s.activeSymbol);
   const ticker = useMarketStore((s) => s.tickers[s.activeSymbol]);
   const asks = useMarketStore((s) => s.asks);
@@ -27,6 +35,7 @@ export function TradePanel() {
   const [takeProfit, setTakeProfit] = useState<string>('');
   const [stopLoss, setStopLoss] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const draftSymbol = useRef<string | null>(null);
   // 默认收起，避免右侧列过高挡住底部持仓；展开状态记忆到 localStorage
   const [expanded, setExpanded] = useState<boolean>(
     () => typeof window !== 'undefined' && localStorage.getItem(EXPANDED_STORAGE_KEY) === '1'
@@ -41,6 +50,8 @@ export function TradePanel() {
 
   // 切换交易对时同步默认委托价与默认数量
   useEffect(() => {
+    if (draftSymbol.current === activeSymbol) return;
+    draftSymbol.current = activeSymbol;
     setLimitPrice(Number.isFinite(ticker.lastPrice) ? String(ticker.lastPrice) : '');
     setSizeInput(activeSymbol === 'BTCUSDT' ? '0.1' : activeSymbol === 'ETHUSDT' ? '1.5' : '20');
     setTakeProfit('');
@@ -89,64 +100,62 @@ export function TradePanel() {
     }
   };
 
+  const isExpanded = alwaysExpanded || expanded;
+
   return (
-    <section className="flex shrink-0 flex-col rounded-xl border border-border bg-card p-3.5">
+    <section
+      className={cn(
+        'flex flex-col',
+        embedded
+          ? 'min-h-0 flex-1 overflow-y-auto p-3'
+          : cn(
+              'rounded-xl border border-border bg-card p-3.5',
+              alwaysExpanded ? 'min-h-0 flex-1 overflow-y-auto' : 'shrink-0'
+            )
+      )}
+    >
       {/* 头部：可折叠标题 + 市价/限价胶囊切换 */}
       <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={toggleExpanded}
-          aria-expanded={expanded}
-          className="flex items-center gap-1.5 text-xs font-semibold text-foreground cursor-pointer"
-        >
-          <motion.span
-            animate={{ rotate: expanded ? 0 : -90 }}
-            transition={springSnappy}
-            className="flex text-muted-foreground"
+        {alwaysExpanded ? (
+          <div className="text-xs font-semibold text-foreground">手动合约下单</div>
+        ) : (
+          <GlassButton size="sm" material="tinted"
+            type="button"
+            onClick={toggleExpanded}
+            aria-expanded={isExpanded}
+            className="flex items-center gap-1.5 text-xs font-semibold text-foreground cursor-pointer"
           >
-            <ChevronDown className="h-3.5 w-3.5" />
-          </motion.span>
-          手动合约下单
-        </button>
-        {!expanded && (
+            <motion.span
+              animate={{ rotate: isExpanded ? 0 : -90 }}
+              transition={springSnappy}
+              className="flex text-muted-foreground"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </motion.span>
+            <span>手动合约下单</span>
+          </GlassButton>
+        )}
+        {!isExpanded && (
           <span className="text-[11px] text-muted-foreground font-tabular">
             可用 {formatUsd(availableBalance)} USDT
           </span>
         )}
-        {expanded && (
-        <div className="flex rounded-lg bg-muted p-0.5 ring-1 ring-border">
-          {(['MARKET', 'LIMIT'] as const).map((t) => {
-            const active = orderType === t;
-            return (
-              <button
-                key={t}
-                type="button"
-                onClick={() => {
-                  setOrderType(t);
-                  if (t === 'LIMIT' && !limitPrice) setLimitPrice(String(ticker.lastPrice));
-                }}
-                className={cn(
-                  'relative rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                  active ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="order-type-pill"
-                    transition={springSnappy}
-                    className="absolute inset-0 rounded-md bg-secondary"
-                  />
-                )}
-                <span className="relative z-10">{t === 'MARKET' ? '市价委托' : '限价委托'}</span>
-              </button>
-            );
-          })}
-        </div>
+        {isExpanded && (
+          <GlassTabs<OrderType>
+            size="sm"
+            aria-label="委托类型"
+            value={orderType}
+            options={[{ value: 'MARKET', label: <span>市价委托</span> }, { value: 'LIMIT', label: <span>限价委托</span> }]}
+            onValueChange={(type) => {
+              setOrderType(type);
+              if (type === 'LIMIT' && !limitPrice) setLimitPrice(String(ticker.lastPrice));
+            }}
+          />
         )}
       </div>
 
       <AnimatePresence initial={false}>
-      {expanded && (
+      {isExpanded && (
       <motion.div
         key="trade-body"
         initial={{ height: 0, opacity: 0 }}
@@ -164,23 +173,15 @@ export function TradePanel() {
           </span>
           <span className="font-semibold text-warning font-tabular">{leverage}x 全仓</span>
         </div>
-        <div className="grid grid-cols-5 gap-1.5">
-          {LEVERAGE_PRESETS.map((lv) => (
-            <button
-              key={lv}
-              type="button"
-              onClick={() => setLeverage(lv)}
-              className={cn(
-                'rounded-md py-1 text-xs font-medium ring-1 transition-all cursor-pointer font-tabular',
-                leverage === lv
-                  ? 'bg-warning/15 text-warning ring-warning/40'
-                  : 'bg-muted/70 text-muted-foreground ring-border hover:text-foreground'
-              )}
-            >
-              {lv}x
-            </button>
-          ))}
-        </div>
+        <GlassTabs
+          size="sm"
+          aria-label="杠杆倍数"
+          value={String(leverage)}
+          options={LEVERAGE_PRESETS.map(value => ({ value: String(value), label: `${value}x` }))}
+          onValueChange={value => setLeverage(Number(value))}
+          className="w-full [&_button]:flex-1 [&_button]:px-1"
+          highlightClassName="bg-warning/25"
+        />
       </div>
 
       {/* 限价输入框（仅限价单展开） */}
@@ -195,20 +196,22 @@ export function TradePanel() {
             <div className="mb-2.5">
               <div className="mb-1 flex justify-between text-[11px] text-muted-foreground">
                 <span>委托价格 (USDT)</span>
-                <button
+                <GlassButton size="sm" material="tinted"
                   type="button"
                   onClick={() => setLimitPrice(String(ticker.lastPrice))}
                   className="text-ai hover:text-ai cursor-pointer"
                 >
-                  填入最新价
-                </button>
+                  <span>填入最新价</span>
+                </GlassButton>
               </div>
-              <input
+              <GlassInput size="sm" clearable={false}
                 type="number"
                 step="any"
+                aria-label="委托价格 (USDT)"
                 value={limitPrice}
-                onChange={(e) => setLimitPrice(e.target.value)}
-                className="w-full rounded-lg bg-muted/90 px-3 py-1.5 text-sm text-foreground ring-1 ring-border focus:ring-ring focus:outline-none font-tabular"
+                onValueChange={setLimitPrice}
+                className="min-w-0 w-full!"
+                inputClassName="font-tabular text-foreground"
               />
             </div>
           </motion.div>
@@ -221,30 +224,27 @@ export function TradePanel() {
           <span>数量 ({activeSymbol.replace('USDT', '')})</span>
           <span>可用 {formatUsd(availableBalance)} USDT</span>
         </div>
-        <input
+        <GlassInput size="sm" clearable={false}
           type="number"
           step="any"
+          aria-label="委托数量"
           value={sizeInput}
-          onChange={(e) => setSizeInput(e.target.value)}
-          className="w-full rounded-lg bg-muted/90 px-3 py-1.5 text-sm text-foreground ring-1 ring-border focus:ring-ring focus:outline-none font-tabular"
+          onValueChange={setSizeInput}
+          className="min-w-0 w-full!"
+          inputClassName="font-tabular text-foreground"
         />
-        <div className="mt-1.5 grid grid-cols-4 gap-1.5">
-          {SIZE_PCTS.map((pct) => (
-            <button
-              key={pct}
-              type="button"
-              onClick={() => handleQuickPct(pct)}
-              className="rounded bg-muted py-1 text-[11px] text-muted-foreground ring-1 ring-border hover:bg-secondary hover:text-foreground transition-colors cursor-pointer"
-            >
+        <GlassButtonGroup size="sm" aria-label="快捷下单比例" className="mt-1.5 w-full">
+          {SIZE_PCTS.map(pct => (
+            <GlassButtonGroupItem key={pct} className="min-w-0 flex-1 px-1!" onClick={() => handleQuickPct(pct)}>
               {pct * 100}%
-            </button>
+            </GlassButtonGroupItem>
           ))}
-        </div>
+        </GlassButtonGroup>
       </div>
 
       {/* 止盈止损折叠区 */}
       <div className="mb-3">
-        <button
+        <GlassButton size="sm" material="tinted"
           type="button"
           onClick={() => setShowTpSl(!showTpSl)}
           className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
@@ -253,7 +253,7 @@ export function TradePanel() {
             className={cn('h-3.5 w-3.5 transition-transform', showTpSl && 'rotate-180')}
           />
           <span>附带止盈 / 止损 (TP/SL)</span>
-        </button>
+        </GlassButton>
 
         <AnimatePresence initial={false}>
           {showTpSl && (
@@ -264,21 +264,23 @@ export function TradePanel() {
               className="overflow-hidden"
             >
               <div className="mt-2 grid grid-cols-2 gap-2 font-tabular">
-                <input
+                <GlassInput size="sm" clearable={false}
                   type="number"
                   step="any"
                   placeholder="止盈价 TP"
                   value={takeProfit}
-                  onChange={(e) => setTakeProfit(e.target.value)}
-                  className="rounded-lg bg-muted/90 px-2.5 py-1.5 text-xs text-buy placeholder:text-muted-foreground/60 ring-1 ring-border focus:outline-none"
+                  onValueChange={setTakeProfit}
+                  className="min-w-0 w-full!"
+                  inputClassName="font-tabular text-buy"
                 />
-                <input
+                <GlassInput size="sm" clearable={false}
                   type="number"
                   step="any"
                   placeholder="止损价 SL"
                   value={stopLoss}
-                  onChange={(e) => setStopLoss(e.target.value)}
-                  className="rounded-lg bg-muted/90 px-2.5 py-1.5 text-xs text-sell placeholder:text-muted-foreground/60 ring-1 ring-border focus:outline-none"
+                  onValueChange={setStopLoss}
+                  className="min-w-0 w-full!"
+                  inputClassName="font-tabular text-sell"
                 />
               </div>
             </motion.div>
@@ -296,29 +298,27 @@ export function TradePanel() {
 
       {/* 开多 / 开空双按钮 */}
       <div className="grid grid-cols-2 gap-2.5">
-        <motion.button
-          whileTap={{ scale: 0.97 }}
+        <GlassButton size="sm" material="tinted"
           type="button"
           onClick={() => handleSubmit('LONG')}
-          className="rounded-lg bg-buy py-2 text-xs font-semibold text-background shadow-sm shadow-buy/20 hover:bg-buy transition-colors cursor-pointer"
+          className="h-auto! flex-col gap-0! rounded-lg bg-buy py-2 text-xs font-semibold text-background shadow-sm shadow-buy/20 hover:bg-buy transition-colors cursor-pointer"
         >
-          买入 / 开多
+          <span>买入 / 开多</span>
           <div className="text-[10px] font-normal opacity-80 font-tabular">
             {formatPrice(asks[0]?.price ?? ticker.lastPrice, activeSymbol)}
           </div>
-        </motion.button>
+        </GlassButton>
 
-        <motion.button
-          whileTap={{ scale: 0.97 }}
+        <GlassButton size="sm" material="tinted"
           type="button"
           onClick={() => handleSubmit('SHORT')}
-          className="rounded-lg bg-sell py-2 text-xs font-semibold text-foreground shadow-sm shadow-sell/20 hover:bg-sell transition-colors cursor-pointer"
+          className="h-auto! flex-col gap-0! rounded-lg bg-sell py-2 text-xs font-semibold text-foreground shadow-sm shadow-sell/20 hover:bg-sell transition-colors cursor-pointer"
         >
-          卖出 / 开空
+          <span>卖出 / 开空</span>
           <div className="text-[10px] font-normal opacity-85 font-tabular">
             {formatPrice(bids[0]?.price ?? ticker.lastPrice, activeSymbol)}
           </div>
-        </motion.button>
+        </GlassButton>
       </div>
       </div>
       </motion.div>

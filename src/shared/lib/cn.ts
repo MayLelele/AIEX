@@ -1,3 +1,4 @@
+import { priceDigits } from '../binance/contracts';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -5,9 +6,11 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+export const BTC_DISPLAY_DIGITS = 2;
+
 export function formatPrice(price: number, symbol = 'BTCUSDT'): string {
   if (!Number.isFinite(price)) return '--';
-  const decimals = symbol.startsWith('BTC') ? 1 : symbol.startsWith('ETH') ? 2 : 3;
+  const decimals = symbol === 'BTCUSDT' ? BTC_DISPLAY_DIGITS : priceDigits(symbol, price);
   return price.toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,

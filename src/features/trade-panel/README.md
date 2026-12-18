@@ -8,9 +8,11 @@
 - **下单执行**：调用 `usePaperStore.getState().placeOrder({ ..., source: 'MANUAL' })`。
 
 ## 3. 交互与动效关键点
-- 面板标题带箭头，**默认收起**（收起时只显示标题与可用余额），点击展开/收起；展开状态记忆在 `localStorage`（键 `ai-futures-trade-panel-expanded`）。箭头旋转用 `springSnappy`，表单高度折叠用 `springGentle`。
+- 委托类型与杠杆使用玻璃分段控件，快捷数量使用玻璃按钮组。字段和多空提交按钮复用 Liquid Glass 组件。
+- 面板支持两种形态：独立页签模式下传 `alwaysExpanded` 默认全展开铺满；嵌入模式默认收起，展开状态记忆在 `localStorage`（键 `ai-futures-trade-panel-expanded`）。箭头旋转用 `springSnappy`，表单高度折叠用 `springGentle`。
 - 委托类型胶囊使用 `motion` 的 `layoutId` 共享动画。
 - 限价输入框与止盈止损面板使用 `AnimatePresence` 实现平滑高度折叠。
+- 手动下单页签可独立停靠。移动或切换页签保留当前交易对的下单草稿，实际切换交易对时重新初始化表单。
 
 ## 4. 对外接口 & 待办扩展
 - 对外唯一导出：`<TradePanel />`。

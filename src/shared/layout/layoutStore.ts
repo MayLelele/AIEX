@@ -1,86 +1,66 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import {
+  type DockPanelId,
+  type DropZone,
+  type LayoutNode,
+  createDefaultLayoutTree,
+  insertPanelAtGap,
+  readLayoutTree,
+  selectDockTab,
+  ALL_DOCK_PANELS,
+  DOCK_PANEL_LABELS as PANEL_LABELS,
+  movePanelInLayout,
+  updateSplitSizesInLayout,
+} from './layoutTree';
 
-export type AppPage = 'terminal' | 'news' | 'brain' | 'lab' | 'backtest';
+export type { DockPanelId, DropZone, LayoutNode };
+export { ALL_DOCK_PANELS, DOCK_PANEL_LABELS, pruneLayout } from './layoutTree';
 
-export type WorkspaceModuleKey =
-  | 'news'
-  | 'chart'
-  | 'orderbook'
-  | 'positions'
-  | 'aiCopilot'
-  | 'tradePanel';
+export type AppPage = 'terminal' | 'history' | 'brain' | 'lab' | 'backtest';
 
-export interface WorkspaceModuleMeta {
-  key: WorkspaceModuleKey;
-  label: string;
-  description: string;
-  zone: '左侧主区' | '右侧通栏';
-}
+export const WORKSPACE_EXTRAS = {
+  account: '账户与盈亏',
+  history: '交易记录',
+  backtest: '回测',
+  brain: '大脑',
+  lab: '蜂鸟',
+} as const satisfies Record<Exclude<AppPage, 'terminal'> | 'account', string>;
 
-export const WORKSPACE_MODULES: WorkspaceModuleMeta[] = [
-  {
-    key: 'news',
-    label: '实时情报雷达',
-    description: 'Watcher 风格快讯流与突发事件注入',
-    zone: '左侧主区',
-  },
-  {
-    key: 'chart',
-    label: 'K 线主图',
-    description: '实时蜡烛图、均线与周期切换',
-    zone: '左侧主区',
-  },
-  {
-    key: 'orderbook',
-    label: '盘口深度',
-    description: '买卖盘深度挂单与逐笔成交',
-    zone: '左侧主区',
-  },
-  {
-    key: 'positions',
-    label: '持仓与历史',
-    description: '当前持仓、限价委托与交易节点图',
-    zone: '左侧主区',
-  },
-  {
-    key: 'aiCopilot',
-    label: 'AI 决策引擎',
-    description: '多方案策略推演与快讯自动交易',
-    zone: '右侧通栏',
-  },
-  {
-    key: 'tradePanel',
-    label: '手动合约下单',
-    description: '市价/限价开仓与自定义止盈止损',
-    zone: '右侧通栏',
-  },
-];
+export type WorkspaceExtra = keyof typeof WORKSPACE_EXTRAS;
 
+export type WorkspaceModuleKey = DockPanelId;
+export const WORKSPACE_MODULES = ALL_DOCK_PANELS.map((key) => ({ key, label: PANEL_LABELS[key] }));
 export type ModuleVisibilityMap = Record<WorkspaceModuleKey, boolean>;
 
-const DEFAULT_MODULES: ModuleVisibilityMap = {
-  news: true,
-  chart: true,
-  orderbook: true,
-  positions: true,
-  aiCopilot: true,
-  tradePanel: true,
-};
+const DEFAULT_MODULES = Object.fromEntries(ALL_DOCK_PANELS.map((key) => [key, true])) as ModuleVisibilityMap;
 
 interface LayoutState {
   activePage: AppPage;
+  workspaceExtras: WorkspaceExtra[];
+  setWorkspaceExtra: (page: WorkspaceExtra, visible: boolean) => void;
   modules: ModuleVisibilityMap;
+  layoutTree: LayoutNode;
+  showPointerOutlines: boolean;
+  setShowPointerOutlines: (show: boolean) => void;
   setActivePage: (page: AppPage) => void;
   toggleModule: (key: WorkspaceModuleKey) => void;
   setModuleVisible: (key: WorkspaceModuleKey, visible: boolean) => void;
   resetModules: () => void;
+  selectPanel: (panel: DockPanelId) => void;
+  movePanel: (sourceId: DockPanelId, targetId: DockPanelId, zone: DropZone, wholeGroup?: boolean) => void;
+  movePanelToGap: (sourceId: DockPanelId, beforeId: DockPanelId, afterId: DockPanelId, wholeGroup?: boolean) => void;
+  updateSplitSizes: (
+    splitId: string,
+    nextLayout: Record<string, number>
+  ) => void;
+  resetLayout: () => void;
 }
 
 export function getPageFromUrl(): AppPage {
   if (typeof window === 'undefined') return 'terminal';
   const param = new URLSearchParams(window.location.search).get('page');
-  if (param === 'news' || param === 'brain' || param === 'lab' || param === 'backtest') return param;
+  if (param === 'history' || param === 'brain' || param === 'lab' || param === 'backtest') return param;
   return 'terminal';
 }
 
@@ -88,7 +68,19 @@ export const useLayoutStore = create<LayoutState>()(
   persist(
     (set, get) => ({
       activePage: getPageFromUrl(),
+      workspaceExtras: [],
+      setWorkspaceExtra: (page, visible) => {
+        if (!visible && get().activePage === page) get().setActivePage('terminal');
+        set(state => ({
+          workspaceExtras: visible
+            ? [...new Set([...state.workspaceExtras, page])]
+            : state.workspaceExtras.filter(item => item !== page),
+        }));
+      },
       modules: { ...DEFAULT_MODULES },
+      layoutTree: createDefaultLayoutTree(),
+      showPointerOutlines: false,
+      setShowPointerOutlines: (show) => set({ showPointerOutlines: show }),
 
       setActivePage: (page) => {
         if (get().activePage === page) return;
@@ -132,17 +124,62 @@ export const useLayoutStore = create<LayoutState>()(
       },
 
       resetModules: () => set({ modules: { ...DEFAULT_MODULES } }),
+
+      selectPanel: (panel) => set((state) => ({ layoutTree: selectDockTab(state.layoutTree, panel) })),
+
+      movePanel: (sourceId, targetId, zone, wholeGroup) =>
+        set((state) => ({
+          layoutTree: movePanelInLayout(state.layoutTree, sourceId, targetId, zone, wholeGroup),
+        })),
+
+      movePanelToGap: (sourceId, beforeId, afterId, wholeGroup) =>
+        set((state) => ({
+          layoutTree: insertPanelAtGap(state.layoutTree, sourceId, beforeId, afterId, wholeGroup),
+        })),
+
+      updateSplitSizes: (splitId, nextLayout) =>
+        set((state) => ({
+          layoutTree: updateSplitSizesInLayout(state.layoutTree, splitId, new Set(ALL_DOCK_PANELS.filter((id) => state.modules[id])), nextLayout),
+        })),
+
+      resetLayout: () =>
+        set({
+          modules: { ...DEFAULT_MODULES },
+          layoutTree: createDefaultLayoutTree(),
+        }),
     }),
     {
       name: 'ai-futures-modules-v1',
-      partialize: (state) => ({ modules: state.modules }),
-      merge: (persistedState, currentState) => ({
-        ...currentState,
-        modules: {
-          ...currentState.modules,
-          ...((persistedState as Partial<LayoutState> | undefined)?.modules ?? {}),
-        },
+      partialize: (state) => ({
+        modules: state.modules,
+        layoutTree: state.layoutTree,
+        workspaceExtras: state.workspaceExtras,
+        showPointerOutlines: state.showPointerOutlines,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as Partial<LayoutState> | undefined;
+        const savedTab = localStorage.getItem('ai-futures-right-sidebar-tab');
+        const tradingTab = savedTab === 'manual' ? 'tradePanel' : savedTab === 'copilot' ? 'aiCopilot' : 'auto';
+        const layoutTree = readLayoutTree(persisted?.layoutTree, tradingTab);
+        const oldModules = persisted?.modules as (Partial<ModuleVisibilityMap> & { quote?: boolean }) | undefined;
+        const modules = { ...DEFAULT_MODULES };
+        for (const key of ALL_DOCK_PANELS) {
+          const legacyKey = key === 'calendar' || key === 'smartmoney' ? 'news'
+            : key === 'orders' || key === 'history' ? 'positions'
+            : key === 'auto' ? 'aiCopilot'
+            : key === 'recentTrades' ? 'orderbook' : key;
+          modules[key] = oldModules?.[key] ?? oldModules?.[legacyKey] ?? true;
+        }
+        if (oldModules?.quote && !Object.values(modules).some(Boolean)) modules.chart = true;
+        return {
+          ...currentState,
+          modules: Object.values(modules).some(Boolean) ? modules : currentState.modules,
+          layoutTree: layoutTree ?? currentState.layoutTree,
+          workspaceExtras: (Object.keys(WORKSPACE_EXTRAS) as WorkspaceExtra[]).filter(page =>
+            Array.isArray(persisted?.workspaceExtras) && persisted.workspaceExtras.includes(page)),
+          showPointerOutlines: persisted?.showPointerOutlines === true,
+        };
+      },
     }
   )
 );
