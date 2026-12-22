@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Activity, BookOpen, Layers, Plus, Rocket, ShieldCheck, Sparkles, Workflow } from 'lucide-react';
+import { useState } from 'react';
+import { Activity, BookOpen, Layers, Plus, Rocket, Sparkles, Workflow } from 'lucide-react';
 import { MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { cn } from '@/shared/lib/cn';
 import { MyStrategiesView } from './MyStrategiesView';
@@ -18,10 +18,6 @@ export function AiProStudioPage() {
   const [annotateNodeId, setAnnotateNodeId] = useState<string | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
 
-  const activeStrategy = useMemo(
-    () => strategies.find((strategy) => strategy.id === activeStrategyId),
-    [strategies, activeStrategyId]
-  );
   const activeDeployments = deployments.filter((deployment) => deployment.status !== 'DEACTIVATED').length;
   const runningDeployments = deployments.filter((deployment) => deployment.status === 'RUNNING').length;
 
