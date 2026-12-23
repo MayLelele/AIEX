@@ -5,11 +5,9 @@ import {
   Pause,
   Play,
   PowerOff,
-  Rocket,
   ShieldAlert,
   TrendingDown,
   TrendingUp,
-  Wallet,
   Workflow,
   XCircle,
 } from 'lucide-react';
@@ -17,13 +15,25 @@ import {
   closeDeploymentPositions,
   executeDeploymentSignal,
 } from '@/shared/ai-pro/aiProExecution';
-import { MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProStore';
-import type { AiStrategy, DeployMode, DeploymentStatus } from '@/shared/ai-pro/types';
+import { currentLossBlock, entriesExhausted, MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProStore';
+import type { AiStrategy, DeployMode, DeploymentStatus, StrategyDeployment } from '@/shared/ai-pro/types';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { openDesk } from '@/shared/layout/deskNavigation';
 import { cn, formatPrice, formatSignedUsd, formatUsd } from '@/shared/lib/cn';
 import { calcPositionMetrics, usePaperStore } from '@/shared/paper-engine/paperStore';
+import { useDailyRisk } from '@/shared/ai-pro/useDailyRisk';
 import { DeployApprovalModal } from './DeployApprovalModal';
+import { DecisionLog, TriggerMeter } from './TriggerMeter';
+import {
+  btnBuy,
+  btnGhost,
+  btnSecondary,
+  btnSell,
+  EmptyState,
+  MetricStrip,
+  Segmented,
+  StepBar,
+} from './studioUi';
 
 interface MyStrategiesViewProps {
   marked: boolean;
@@ -50,6 +60,12 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
   const [modeFilter, setModeFilter] = useState<'ALL' | DeployMode>('ALL');
   const [actionError, setActionError] = useState<string | null>(null);
   const [promoteStrategy, setPromoteStrategy] = useState<AiStrategy | null>(null);
+
+  const guardrails = useAiProStore((s) => s.guardrails);
+  const risk = useDailyRisk();
+  const lossHalted = (dep: StrategyDeployment) =>
+    dep.status === 'PAUSED' && Boolean(dep.paperRule) && Boolean(currentLossBlock(dep));
+  const blockedToday = risk.events.filter((e) => e.kind === 'BLOCK').length;
 
   const activeDeployments = deployments.filter((d) => d.status !== 'DEACTIVATED');
   const draftStrategies = strategies
@@ -104,201 +120,111 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
   function handleCloseAllStrategyPositions() {
     deployments.forEach((d) => closeDeploymentPositions(d.id, '策略管理中心批量平仓'));
   }
-
   return (
-    <div className="flex h-full flex-col gap-3.5 overflow-y-auto p-1">
-      {/* 顶部策略管理中心 KPI 概览 */}
-      <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-5 font-tabular">
-        <div>
-          <div className="text-[11px] text-muted-foreground">运行配额（上限 10）</div>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-lg font-bold text-foreground">
-              {activeDeployments.length} / {MAX_CONCURRENT_STRATEGIES}
-            </span>
-            <span className="text-[10px] text-buy">{runningCount} 运行中</span>
-          </div>
-          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-            <div
-              className={cn(
-                'h-full rounded-full transition-all',
-                activeDeployments.length >= MAX_CONCURRENT_STRATEGIES ? 'bg-sell' : 'bg-buy'
-              )}
-              style={{
-                width: `${Math.min(100, (activeDeployments.length / MAX_CONCURRENT_STRATEGIES) * 100)}%`,
-              }}
-            />
-          </div>
-        </div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <MetricStrip
+        className="@4xl/studio:grid-cols-6"
+        items={[
+          {
+            label: '运行配额',
+            value: `${activeDeployments.length} / ${MAX_CONCURRENT_STRATEGIES}`,
+            tone: activeDeployments.length >= MAX_CONCURRENT_STRATEGIES ? 'text-warning' : undefined,
+            sub: `${runningCount} 个运行中`,
+          },
+          { label: '模拟盘 / 实盘', value: `${paperCount} / ${liveCount}`, sub: '双轨独立运行' },
+          { label: '活跃策略总预算', value: `${formatUsd(totalBudget)} U`, sub: '按子账户隔离管控' },
+          {
+            label: '实时总浮盈',
+            value: `${formatSignedUsd(totalUnrealizedPnl)} U`,
+            tone: totalUnrealizedPnl >= 0 ? 'text-buy' : 'text-sell',
+            sub: '与交易台同步',
+          },
+          {
+            label: '累计已结算盈亏',
+            value: `${formatSignedUsd(totalRealizedPnl)} U`,
+            tone: totalRealizedPnl >= 0 ? 'text-buy' : 'text-sell',
+            sub: '含已停用策略',
+          },
+          {
+            label: '今日风控拦截',
+            value: `${blockedToday} 次`,
+            tone: blockedToday > 0 ? 'text-warning' : undefined,
+            sub: (
+              <button type="button" onClick={() => openDesk('riskCenter')} className="cursor-pointer text-ai hover:underline">
+                查看原因与限额
+              </button>
+            ),
+          },
+        ]}
+      />
 
-        <div>
-          <div className="text-[11px] text-muted-foreground">实盘 / 模拟盘分布</div>
-          <div className="mt-1 text-base font-bold text-foreground">
-            <span className="text-warning">{liveCount} 实盘</span>
-            <span className="mx-1 text-muted-foreground">/</span>
-            <span className="text-ai">{paperCount} 模拟</span>
-          </div>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">双轨独立并行运行</div>
-        </div>
-
-        <div>
-          <div className="text-[11px] text-muted-foreground">活跃策略总预算</div>
-          <div className="mt-1 text-base font-bold text-foreground">{formatUsd(totalBudget)} U</div>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">按子账户隔离管控</div>
-        </div>
-
-        <div>
-          <div className="text-[11px] text-muted-foreground">交易台实时总浮盈</div>
-          <div
-            className={cn(
-              'mt-1 text-base font-bold',
-              totalUnrealizedPnl >= 0 ? 'text-buy' : 'text-sell'
+      <StepBar
+        actions={
+          <>
+            {runningCount > 0 && (
+              <button type="button" onClick={handlePauseAllRunning} className={btnSecondary}>
+                <Pause className="h-3 w-3" />
+                全部暂停 ({runningCount})
+              </button>
             )}
-          >
-            {formatSignedUsd(totalUnrealizedPnl)} U
-          </div>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">与主界面实时同步</div>
-        </div>
-
-        <div>
-          <div className="text-[11px] text-muted-foreground">策略累计已结算盈亏</div>
-          <div
-            className={cn(
-              'mt-1 text-base font-bold',
-              totalRealizedPnl >= 0 ? 'text-buy' : 'text-sell'
+            {positions.some((p) => Boolean(p.deploymentId)) && (
+              <button type="button" onClick={handleCloseAllStrategyPositions} className={btnSell}>
+                <XCircle className="h-3 w-3" />
+                批量平仓所有策略持仓
+              </button>
             )}
-          >
-            {formatSignedUsd(totalRealizedPnl)} U
-          </div>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">含历史已停用策略</div>
-        </div>
-      </div>
-
-      {/* 主 Tab（已部署策略 / 策略草稿） + 筛选与批量控制栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center rounded-lg bg-muted p-0.5 font-tabular">
-            <button
-              type="button"
-              onClick={() => setActiveTab('DEPLOYED')}
-              className={cn(
-                'rounded-md px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
-                activeTab === 'DEPLOYED'
-                  ? 'bg-card text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
+          </>
+        }
+      >
+        <Segmented
+          label="策略列表"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { id: 'DEPLOYED', label: `已部署策略 (${deployments.length})` },
+            { id: 'DRAFTS', label: `策略草稿 (${draftStrategies.length})` },
+          ]}
+        />
+        {activeTab === 'DEPLOYED' && (
+          <>
+            <select
+              aria-label="按状态筛选"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+              className="h-7 rounded-md border border-input bg-card px-2 text-[11px] text-foreground"
             >
-              已部署策略 ({deployments.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('DRAFTS')}
-              className={cn(
-                'rounded-md px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
-                activeTab === 'DRAFTS'
-                  ? 'bg-card text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
+              <option value="ALL">全部状态</option>
+              <option value="RUNNING">运行中</option>
+              <option value="PAUSED">已暂停</option>
+              <option value="DEACTIVATED">已停用</option>
+            </select>
+            <select
+              aria-label="按模式筛选"
+              value={modeFilter}
+              onChange={(e) => setModeFilter(e.target.value as typeof modeFilter)}
+              className="h-7 rounded-md border border-input bg-card px-2 text-[11px] text-foreground"
             >
-              策略草稿 ({draftStrategies.length})
-            </button>
-          </div>
-
-          {activeTab === 'DEPLOYED' && (
-            <>
-              <div className="hidden h-4 w-px bg-border sm:block" />
-              <div className="inline-flex items-center rounded-lg bg-muted p-0.5">
-                {(
-                  [
-                    { id: 'ALL', label: '全部状态' },
-                    { id: 'RUNNING', label: '运行中' },
-                    { id: 'PAUSED', label: '已暂停' },
-                    { id: 'DEACTIVATED', label: '已停用' },
-                  ] as const
-                ).map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setStatusFilter(s.id)}
-                    className={cn(
-                      'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                      statusFilter === s.id
-                        ? 'bg-card text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="inline-flex items-center rounded-lg bg-muted p-0.5">
-                {(
-                  [
-                    { id: 'ALL', label: '全部模式' },
-                    { id: 'LIVE', label: '实盘 LIVE' },
-                    { id: 'PAPER', label: '模拟盘 PAPER' },
-                  ] as const
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setModeFilter(m.id)}
-                    className={cn(
-                      'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer',
-                      modeFilter === m.id
-                        ? 'bg-card text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {runningCount > 0 && (
-            <button
-              type="button"
-              onClick={handlePauseAllRunning}
-              className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
-            >
-              <Pause className="h-3 w-3 text-warning" />
-              全部暂停 ({runningCount})
-            </button>
-          )}
-          {positions.some((p) => Boolean(p.deploymentId)) && (
-            <button
-              type="button"
-              onClick={handleCloseAllStrategyPositions}
-              className="inline-flex items-center gap-1 rounded-lg bg-sell/15 px-2.5 py-1 text-[11px] font-medium text-sell ring-1 ring-sell/30 hover:bg-sell/25 cursor-pointer"
-            >
-              <XCircle className="h-3 w-3" />
-              批量平仓所有策略持仓
-            </button>
-          )}
-        </div>
-      </div>
+              <option value="ALL">全部模式</option>
+              <option value="PAPER">模拟盘</option>
+              <option value="LIVE">实盘</option>
+            </select>
+          </>
+        )}
+      </StepBar>
 
       {actionError && (
-        <div className="rounded-lg border border-sell/40 bg-sell/10 px-3.5 py-2 text-xs text-sell">
+        <div role="alert" className="shrink-0 border-b border-border bg-sell/10 px-4 py-2 text-xs text-sell">
           {actionError}
         </div>
       )}
 
       {killSwitchActive && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-sell/40 bg-sell/10 px-4 py-2.5 text-xs text-sell">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-sell/10 px-4 py-2 text-xs text-sell">
           <span className="flex items-center gap-2 font-medium">
-            <AlertOctagon className="h-4 w-4" />
-            全局紧急熔断 Kill Switch 已激活：所有 AI 策略均已强制暂停，需前往「账户风控」手动解除。
+            <AlertOctagon className="h-4 w-4 shrink-0" />
+            紧急熔断已激活：所有 AI 策略均已强制暂停，需前往「账户风控」手动解除。
           </span>
-          <button
-            type="button"
-            onClick={() => openDesk('riskCenter')}
-            className="rounded-md bg-sell px-2.5 py-1 text-xs font-semibold text-sell-foreground cursor-pointer"
-          >
+          <button type="button" onClick={() => openDesk('riskCenter')} className={btnSell}>
             前往风控中心
           </button>
         </div>
@@ -306,61 +232,43 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
 
       {activeTab === 'DRAFTS' ? (
         draftStrategies.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border p-10 text-center">
-            <Workflow className="mb-2 h-8 w-8 text-muted-foreground/50" />
-            <p className="text-xs font-medium text-foreground">暂无未部署的策略草稿</p>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              可在「我的交易策略」新建策略并保存草稿。
-            </p>
-          </div>
+          <EmptyState
+            icon={<Workflow className="h-8 w-8" />}
+            title="暂无未部署的策略草稿"
+            hint="可在「我的交易策略」新建策略并保存草稿。"
+          />
         ) : (
-          <div className="rounded-xl border border-border bg-card overflow-hidden">
-            <div className="divide-y divide-border/70">
-              {draftStrategies.map((draft) => (
-                <div
-                  key={draft.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-muted/20"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-semibold text-foreground">{draft.name}</span>
-                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground font-tabular">
-                        {draft.version}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground font-tabular">
-                      <span>{draft.symbol}</span>
-                      <span>·</span>
-                      <span>{draft.interval}</span>
-                      <span>·</span>
-                      <span>保存于 {new Date(draft.updatedAt).toLocaleTimeString()}</span>
-                    </div>
+          <div className="divide-y divide-border/60">
+            {draftStrategies.map((draft) => (
+              <div
+                key={draft.id}
+                className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/40"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-semibold text-foreground">{draft.name}</span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground font-tabular">{draft.version}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onEditStrategy(draft.id)}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground hover:border-ai/50 hover:text-ai cursor-pointer"
-                  >
-                    <Workflow className="h-3.5 w-3.5 text-ai" />
-                    继续编辑画布
-                  </button>
+                  <div className="mt-0.5 truncate text-[11px] text-muted-foreground font-tabular">
+                    {draft.symbol} · {draft.interval} · 保存于 {new Date(draft.updatedAt).toLocaleTimeString()}
+                  </div>
                 </div>
-              ))}
-            </div>
+                <button type="button" onClick={() => onEditStrategy(draft.id)} className={btnSecondary}>
+                  <Workflow className="h-3.5 w-3.5" />
+                  继续编辑
+                </button>
+              </div>
+            ))}
           </div>
         )
       ) : filteredDeployments.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border p-10 text-center">
-          <ShieldAlert className="mb-2 h-8 w-8 text-muted-foreground/50" />
-          <p className="text-xs font-medium text-foreground">
-            {deployments.length === 0 ? '暂无已部署的 AI 策略' : '当前筛选条件下没有策略'}
-          </p>
-          <p className="mt-1 text-[11px] text-muted-foreground">
-            请在「我的交易策略」批准模拟盘或实盘部署。
-          </p>
-        </div>
+        <EmptyState
+          icon={<ShieldAlert className="h-8 w-8" />}
+          title={deployments.length === 0 ? '暂无已部署的 AI 策略' : '当前筛选条件下没有策略'}
+          hint="请在「我的交易策略」批准模拟盘部署。"
+        />
       ) : (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div className="grid gap-3 p-4 @4xl/studio:grid-cols-2">
           {filteredDeployments.map((dep) => {
             const sub = subAccounts.find((a) => a.id === dep.subAccountId);
             const livePositions = positions.filter((p) => p.deploymentId === dep.id);
@@ -370,114 +278,101 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
             }, 0);
 
             return (
-              <div
+              <article
                 key={dep.id}
                 className={cn(
-                  'rounded-xl border border-border bg-card p-4 transition-opacity',
+                  'flex min-w-0 flex-col rounded-xl border border-border',
                   dep.status === 'DEACTIVATED' && 'opacity-55'
                 )}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={cn(
-                          'rounded px-1.5 py-0.5 text-[10px] font-semibold',
-                          dep.mode === 'LIVE'
-                            ? 'bg-warning/15 text-warning ring-1 ring-warning/30'
-                            : 'bg-ai/15 text-ai ring-1 ring-ai/30'
-                        )}
-                      >
-                        {dep.mode === 'LIVE' ? '历史演示 LIVE · 未接实盘' : '模拟盘 PAPER'}
-                      </span>
+                <div className="flex items-start justify-between gap-3 px-4 pt-3.5">
+                  <div className="min-w-0">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      <h3 className="truncate text-sm font-semibold text-foreground">{dep.strategyName}</h3>
                       <span
                         className={cn(
                           'rounded px-1.5 py-0.5 text-[10px] font-medium',
                           dep.status === 'RUNNING' && 'bg-buy/15 text-buy',
-                          dep.status === 'PAUSED' && 'bg-warning/15 text-warning',
+                          dep.status === 'PAUSED' && (lossHalted(dep) ? 'bg-sell/15 text-sell' : 'bg-warning/15 text-warning'),
                           dep.status === 'DEACTIVATED' && 'bg-muted text-muted-foreground'
                         )}
                       >
                         {dep.status === 'RUNNING'
                           ? '运行中'
                           : dep.status === 'PAUSED'
-                            ? '已暂停（保留仓位和委托）'
+                            ? lossHalted(dep)
+                              ? '日亏损熔断 · 08:00 重置'
+                              : '已暂停（保留仓位和委托）'
                             : '已停用（已平仓撤单）'}
                       </span>
-                      <span className="text-[11px] text-muted-foreground font-tabular">
-                        {dep.strategyVersion}
-                      </span>
                     </div>
-                    <div className={cn("mt-1 rounded p-1 text-[11px] text-muted-foreground", marked && "border border-dashed border-sell")} data-review="deployment-status">
-                      {dep.paperRule ? `EMA${dep.paperRule.fast}/${dep.paperRule.slow} · ${dep.paperRule.interval} 收盘 · 授权至 ${new Date(dep.authorizedUntil ?? 0).toLocaleString()}` : '旧版实例无新授权；可停用，不会自动开仓。'}
+                    <div className="mt-1 text-[11px] text-muted-foreground font-tabular">
+                      {dep.mode === 'LIVE' ? '历史演示 LIVE · 未接实盘' : '模拟盘'} · {dep.strategyVersion} ·{' '}
+                      {sub?.name ?? dep.subAccountId}
                     </div>
-                    <h3 className="mt-1.5 text-sm font-semibold text-foreground">
-                      {dep.strategyName}
-                    </h3>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <Wallet className="h-3 w-3" />
-                      <span>{sub?.name ?? dep.subAccountId}</span>
+                    <div
+                      className={cn(
+                        'mt-0.5 text-[11px] text-muted-foreground font-tabular',
+                        marked && 'border border-dashed border-sell'
+                      )}
+                      data-review="deployment-status"
+                    >
+                      {dep.paperRule
+                        ? `EMA${dep.paperRule.fast}/${dep.paperRule.slow} · ${dep.paperRule.interval} 收盘 · 授权至 ${new Date(dep.authorizedUntil ?? 0).toLocaleString()}`
+                        : '旧版实例无新授权；可停用，不会自动开仓。'}
                     </div>
                   </div>
 
-                  <div className="text-right font-tabular">
-                    <div className="text-[10px] text-muted-foreground">已结算 / 实时浮盈</div>
-                    <div
-                      className={cn(
-                        'text-sm font-bold',
-                        dep.pnlUsd >= 0 ? 'text-buy' : 'text-sell'
-                      )}
-                    >
+                  <div className="shrink-0 text-right font-tabular">
+                    <div className="text-[11px] text-muted-foreground">已结算盈亏</div>
+                    <div className={cn('text-sm font-semibold', dep.pnlUsd >= 0 ? 'text-buy' : 'text-sell')}>
                       {formatSignedUsd(dep.pnlUsd)} U
                     </div>
                     {livePositions.length > 0 && (
-                      <div
-                        className={cn(
-                          'text-[11px] font-medium',
-                          liveUnrealizedPnl >= 0 ? 'text-buy' : 'text-sell'
-                        )}
-                      >
+                      <div className={cn('text-[11px]', liveUnrealizedPnl >= 0 ? 'text-buy' : 'text-sell')}>
                         浮盈 {formatSignedUsd(liveUnrealizedPnl)} U
                       </div>
                     )}
                   </div>
                 </div>
 
-                <div className="mt-3 grid grid-cols-4 gap-2 rounded-lg bg-muted/50 p-2.5 text-[11px] font-tabular">
-                  <div>
-                    <div className="text-muted-foreground">标的 / 杠杆</div>
-                    <div className="font-medium text-foreground">
-                      {dep.symbol} · {dep.maxLeverage}x
+                <dl className="grid grid-cols-2 gap-3 px-4 py-3.5 text-[11px] font-tabular @lg/studio:grid-cols-3">
+                  {[
+                    ['标的 / 杠杆', `${dep.symbol} · ${dep.maxLeverage}x`],
+                    ['每次开仓金额', `${formatUsd(dep.budgetUsd)} U`],
+                    ['硬止损', `-${dep.stopLossPct}%`],
+                    ['已执行开仓', dep.maxEntries ? `${dep.tradesCount} / ${dep.maxEntries} 笔` : `${dep.tradesCount} 笔`],
+                    ['今日亏损 / 上限', `${formatUsd(Math.max(0, -(risk.byDeployment.get(dep.id)?.total ?? 0)))} / ${risk.byDeployment.get(dep.id)?.limit ?? dep.maxDailyLossUsd} U`],
+                    ['今日开仓', `${risk.byDeployment.get(dep.id)?.entriesToday ?? 0}${guardrails.maxDailyEntries > 0 ? ` / ${guardrails.maxDailyEntries}` : ''} 次`],
+                  ].map(([label, value]) => (
+                    <div key={label} className="min-w-0">
+                      <dt className="truncate text-muted-foreground">{label}</dt>
+                      <dd className="mt-0.5 truncate font-medium text-foreground">{value}</dd>
                     </div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">分配预算</div>
-                    <div className="font-medium text-foreground">{formatUsd(dep.budgetUsd)} U</div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">硬止损 / 日熔断</div>
-                    <div className="font-medium text-foreground">
-                      -{dep.stopLossPct}% / {dep.maxDailyLossUsd}U
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-muted-foreground">已执行开仓</div>
-                    <div className="font-medium text-foreground">{dep.tradesCount} 笔</div>
-                  </div>
-                </div>
+                  ))}
+                </dl>
 
-                {/* 交易台实时联动持仓明细 */}
+                {dep.paperRule && dep.status === 'RUNNING' && (
+                  <div className="border-t border-border/60 px-4 py-3.5">
+                    {dep.maxEntries && dep.tradesCount >= dep.maxEntries ? (
+                      <p className="text-xs text-muted-foreground">单笔策略已开仓，了结后自动暂停。</p>
+                    ) : (
+                      <TriggerMeter symbol={dep.symbol} rule={dep.paperRule} holding={livePositions[0]?.side} />
+                    )}
+                  </div>
+                )}
+
                 {livePositions.length > 0 && (
-                  <div className="mt-2.5 space-y-1.5 rounded-lg border border-ai/30 bg-ai/5 p-2.5 text-[11px] font-tabular">
-                    <div className="flex items-center justify-between text-[10px] font-semibold text-ai">
-                      <span>交易台实时持仓（与主界面 Positions 同步）</span>
+                  <div className="border-t border-border/60 px-4 py-2.5 text-[11px] font-tabular">
+                    <div className="mb-1.5 flex items-center justify-between text-muted-foreground">
+                      <span>实时持仓</span>
                       <button
                         type="button"
                         onClick={() => {
                           setActiveSymbol(dep.symbol);
                           openDesk('chart');
                         }}
-                        className="inline-flex items-center gap-0.5 hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-0.5 transition-colors hover:text-foreground cursor-pointer"
                       >
                         前往交易台查看
                         <ArrowUpRight className="h-3 w-3" />
@@ -487,90 +382,61 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                       const markPx = tickers[pos.symbol]?.lastPrice || pos.entryPrice;
                       const { unrealizedPnl, roePercent } = calcPositionMetrics(pos, markPx);
                       return (
-                        <div
-                          key={pos.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded bg-card/80 px-2 py-1.5"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={cn(
-                                'rounded px-1 py-0.5 text-[10px] font-bold',
-                                pos.side === 'LONG'
-                                  ? 'bg-buy/15 text-buy'
-                                  : 'bg-sell/15 text-sell'
-                              )}
-                            >
+                        <div key={pos.id} className="flex flex-wrap items-center justify-between gap-2 py-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className={cn('font-semibold', pos.side === 'LONG' ? 'text-buy' : 'text-sell')}>
                               {pos.side === 'LONG' ? '多' : '空'} {pos.leverage}x
                             </span>
                             <span className="font-medium text-foreground">
                               {pos.size} {pos.symbol.replace('USDT', '')}
                             </span>
-                            <span className="text-muted-foreground">
-                              @ {formatPrice(pos.entryPrice, pos.symbol)}
-                            </span>
-                          </div>
-                          <div
-                            className={cn(
-                              'font-semibold',
-                              unrealizedPnl >= 0 ? 'text-buy' : 'text-sell'
-                            )}
-                          >
+                            <span className="text-muted-foreground">@ {formatPrice(pos.entryPrice, pos.symbol)}</span>
+                          </span>
+                          <span className={cn('font-semibold', unrealizedPnl >= 0 ? 'text-buy' : 'text-sell')}>
                             {formatSignedUsd(unrealizedPnl)} U ({roePercent >= 0 ? '+' : ''}
                             {roePercent.toFixed(1)}%)
-                          </div>
+                          </span>
                         </div>
                       );
                     })}
                   </div>
                 )}
 
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                  {/* 左侧：开/平仓 & 迭代入口 */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onEditStrategy(dep.strategyId)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-                      title="在可视化策略画布中编辑并迭代此策略"
-                    >
-                      <Workflow className="h-3.5 w-3.5 text-ai" />
-                      编辑画布
-                    </button>
+                {dep.paperRule && dep.status !== 'DEACTIVATED' && (
+                  <DecisionLog decisions={dep.decisions ?? []} symbol={dep.symbol} />
+                )}
 
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-4 py-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {dep.status === 'RUNNING' && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => handleManualOpen(dep.id, 'LONG')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-buy/15 px-2.5 py-1.5 text-xs font-medium text-buy ring-1 ring-buy/30 hover:bg-buy/25 cursor-pointer"
-                        >
+                        <button type="button" onClick={() => handleManualOpen(dep.id, 'LONG')} className={btnBuy}>
                           <TrendingUp className="h-3.5 w-3.5" />
                           开多
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleManualOpen(dep.id, 'SHORT')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-sell/15 px-2.5 py-1.5 text-xs font-medium text-sell ring-1 ring-sell/30 hover:bg-sell/25 cursor-pointer"
-                        >
+                        <button type="button" onClick={() => handleManualOpen(dep.id, 'SHORT')} className={btnSell}>
                           <TrendingDown className="h-3.5 w-3.5" />
                           开空
                         </button>
                       </>
                     )}
-
                     {livePositions.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => closeDeploymentPositions(dep.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs font-medium text-warning hover:bg-warning/20 cursor-pointer"
-                      >
+                      <button type="button" onClick={() => closeDeploymentPositions(dep.id)} className={btnSecondary}>
                         <XCircle className="h-3.5 w-3.5" />
                         平仓
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => onEditStrategy(dep.strategyId)}
+                      className={btnSecondary}
+                      title="在可视化策略画布中编辑并迭代此策略"
+                    >
+                      <Workflow className="h-3.5 w-3.5" />
+                      编辑画布
+                    </button>
                   </div>
 
-                  {/* 右侧：转实盘 & 生命周期控制 */}
                   {dep.status !== 'DEACTIVATED' && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       {dep.mode === 'PAPER' && (
@@ -578,29 +444,24 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                           type="button"
                           disabled
                           onClick={() => void handlePromoteToLive(dep.strategyId)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-warning/15 px-2.5 py-1.5 text-xs font-semibold text-warning ring-1 ring-warning/30 hover:bg-warning/25 cursor-pointer"
+                          className={btnGhost}
                           title="本预览未连接真实交易"
                         >
-                          <Rocket className="h-3.5 w-3.5" />
                           实盘未接入
                         </button>
                       )}
 
                       {dep.status === 'RUNNING' ? (
-                        <button
-                          type="button"
-                          onClick={() => pauseDeployment(dep.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-                        >
-                          <Pause className="h-3.5 w-3.5 text-warning" />
+                        <button type="button" onClick={() => pauseDeployment(dep.id)} className={btnSecondary}>
+                          <Pause className="h-3.5 w-3.5" />
                           暂停
                         </button>
                       ) : (
                         <button
                           type="button"
-                          disabled={killSwitchActive || !dep.paperRule || (dep.authorizedUntil ?? 0) <= Date.now()}
+                          disabled={killSwitchActive || !dep.paperRule || entriesExhausted(dep) || Boolean(currentLossBlock(dep)) || (dep.authorizedUntil ?? 0) <= Date.now()}
                           onClick={() => resumeDeployment(dep.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-buy/15 px-2.5 py-1.5 text-xs font-medium text-buy ring-1 ring-buy/30 hover:bg-buy/25 disabled:opacity-40 cursor-pointer"
+                          className={btnSecondary}
                         >
                           <Play className="h-3.5 w-3.5" />
                           恢复
@@ -610,7 +471,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                       <button
                         type="button"
                         onClick={() => deactivateDeployment(dep.id)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-sell/15 px-2.5 py-1.5 text-xs font-medium text-sell ring-1 ring-sell/30 hover:bg-sell/25 cursor-pointer"
+                        className={cn(btnGhost, 'text-sell hover:bg-sell/15 hover:text-sell')}
                       >
                         <PowerOff className="h-3.5 w-3.5" />
                         停用
@@ -618,7 +479,7 @@ export function MyStrategiesView({ marked, onEditStrategy }: MyStrategiesViewPro
                     </div>
                   )}
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>

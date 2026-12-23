@@ -1,14 +1,5 @@
-import { useState } from 'react';
-import {
-  Check,
-  FlaskConical,
-  Layers,
-  Plus,
-  Rocket,
-  Sparkles,
-  Store,
-  Workflow,
-} from 'lucide-react';
+import { Fragment, useState } from 'react';
+import { Check, Plus } from 'lucide-react';
 import { MAX_CONCURRENT_STRATEGIES, useAiProStore } from '@/shared/ai-pro/aiProStore';
 import { cn } from '@/shared/lib/cn';
 import { MyStrategiesView } from './MyStrategiesView';
@@ -20,20 +11,16 @@ import { StepDeployApproval } from './StepDeployApproval';
 import { StrategyBacktestDrawer } from './StrategyBacktestDrawer';
 import { StrategyCanvas } from './StrategyCanvas';
 import { StrategyHubView } from './StrategyHubView';
+import { btnGhost, StepperContext } from './studioUi';
 
 type StudioView = 'studio' | 'hub' | 'running';
 type WorkflowStep = 1 | 2 | 3 | 4;
 
-const STEPS: Array<{
-  step: WorkflowStep;
-  title: string;
-  desc: string;
-  Icon: typeof Sparkles;
-}> = [
-  { step: 1, title: '1. 创建策略', desc: '单笔 / 连续分流', Icon: Sparkles },
-  { step: 2, title: '2. 策略画布', desc: '可视化节点与调参', Icon: Workflow },
-  { step: 3, title: '3. 策略回测', desc: '多维自定义验证', Icon: FlaskConical },
-  { step: 4, title: '4. 批准并运行', desc: '模拟运行 · 账户资金', Icon: Rocket },
+const STEPS: Array<{ step: WorkflowStep; title: string }> = [
+  { step: 1, title: '创建策略' },
+  { step: 2, title: '策略画布' },
+  { step: 3, title: '策略回测' },
+  { step: 4, title: '批准运行' },
 ];
 
 export function AiProStudioPage() {
@@ -50,211 +37,170 @@ export function AiProStudioPage() {
     strategies.find((s) => s.id === activeStrategyId) ?? strategies[0];
   const activeDeployments = deployments.filter((d) => d.status !== 'DEACTIVATED').length;
 
-  function goToStep(next: WorkflowStep) {
-    setStep(next);
-  }
+  const views: Array<{ id: StudioView; label: string }> = [
+    { id: 'studio', label: '我的交易策略' },
+    { id: 'hub', label: '策略广场' },
+    { id: 'running', label: `策略管理中心 ${activeDeployments}/${MAX_CONCURRENT_STRATEGIES}` },
+  ];
+
+  const stepper = (
+    <nav
+      aria-label="策略创建四步向导"
+      className="flex w-full min-w-0 items-center justify-between @2xl/studio:w-auto @2xl/studio:justify-start"
+    >
+      {STEPS.map(({ step: sNum, title }) => {
+        const isCurrent = step === sNum;
+        const isDone = step > sNum;
+        return (
+          <Fragment key={sNum}>
+            {sNum > 1 && (
+              <span
+                aria-hidden
+                className={cn(
+                  'mx-1.5 h-px min-w-2 flex-1 @2xl/studio:w-6 @2xl/studio:flex-none',
+                  step >= sNum ? 'bg-ai' : 'bg-input'
+                )}
+              />
+            )}
+            <button
+              type="button"
+              aria-current={isCurrent ? 'step' : undefined}
+              onClick={() => setStep(sNum)}
+              className={cn(
+                'flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-1.5 text-xs transition-colors cursor-pointer',
+                isCurrent
+                  ? 'bg-ai/15 pr-3 font-semibold text-ai'
+                  : isDone
+                    ? 'text-foreground hover:text-ai'
+                    : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <span
+                className={cn(
+                  'flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-semibold font-tabular',
+                  isCurrent
+                    ? 'bg-ai text-ai-foreground'
+                    : isDone
+                      ? 'bg-ai/20 text-ai'
+                      : 'bg-secondary text-muted-foreground'
+                )}
+              >
+                {isDone ? <Check className="h-3 w-3" /> : sNum}
+              </span>
+              <span className={cn(!isCurrent && 'hidden @2xl/studio:inline')}>{title}</span>
+            </button>
+          </Fragment>
+        );
+      })}
+    </nav>
+  );
 
   return (
-    <main className="flex h-full min-h-[620px] min-w-[960px] flex-col gap-2.5 overflow-hidden p-3">
-      {/* 顶部工具栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-ai/15 text-ai ring-1 ring-ai/30">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-              AI 策略工作室
-              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
-                v2.0
-              </span>
-            </div>
-          </div>
-
-          <div className="h-4 w-px bg-border" />
-
-          {/* 三大核心子视图 */}
-          <div className="flex items-center gap-1 rounded-lg bg-muted p-0.5">
+    <div
+      data-strategy-studio
+      className="@container/studio flex h-full min-h-0 flex-col overflow-hidden bg-card text-xs"
+    >
+      {/* 视图切换 + 当前策略 */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 border-b border-border px-4">
+        <nav
+          aria-label="AI 策略视图"
+          className="flex max-w-full gap-5 overflow-x-auto [scrollbar-width:none]"
+        >
+          {views.map(({ id, label }) => (
             <button
+              key={id}
               type="button"
-              onClick={() => setView('studio')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                view === 'studio'
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
+              aria-pressed={view === id}
+              onClick={() => setView(id)}
+              className="h-11 whitespace-nowrap border-b-2 border-transparent text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground aria-pressed:border-ai aria-pressed:text-foreground font-tabular cursor-pointer"
             >
-              <Workflow className="h-3.5 w-3.5 text-ai" />
-              我的交易策略
+              {label}
             </button>
-            <button
-              type="button"
-              onClick={() => setView('hub')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                view === 'hub'
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <Store className="h-3.5 w-3.5 text-buy" />
-              策略广场 Hub
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('running')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer font-tabular',
-                view === 'running'
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <Rocket className="h-3.5 w-3.5 text-warning" />
-              策略管理中心 ({activeDeployments}/{MAX_CONCURRENT_STRATEGIES})
-            </button>
-          </div>
-        </div>
+          ))}
+        </nav>
 
-        {/* 右侧：AI 助手开关 + 当前策略切换器 + 新建策略 */}
         {view === 'studio' && (
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Layers className="h-3.5 w-3.5" />
-              <select
-                value={activeStrategyId}
-                onChange={(e) => {
-                  setActiveStrategy(e.target.value);
-                  setStep(2);
-                }}
-                className="max-w-[220px] rounded-lg border border-input bg-muted px-2.5 py-1 text-xs text-foreground"
-              >
-                {strategies.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.version})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setStep(1)}
-              className="inline-flex items-center gap-1 rounded-lg bg-secondary px-2.5 py-1 text-xs font-medium text-foreground ring-1 ring-border hover:bg-accent cursor-pointer"
+          <div className="flex min-w-0 max-w-full items-center gap-1.5 py-1.5">
+            <select
+              aria-label="当前策略"
+              value={activeStrategyId}
+              onChange={(e) => {
+                setActiveStrategy(e.target.value);
+                setStep(2);
+              }}
+              className="h-7 min-w-0 max-w-60 rounded-md border border-input bg-card px-2 text-xs text-foreground"
             >
+              {strategies.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.version})
+                </option>
+              ))}
+            </select>
+            <button type="button" onClick={() => setStep(1)} className={btnGhost}>
               <Plus className="h-3.5 w-3.5" />
               新建策略
             </button>
           </div>
         )}
-      </div>
+      </header>
 
-      {/* 四步线性工作流 Stepper（仅在「我的交易策略」视图展示） */}
-      {view === 'studio' && (
-        <nav
-          aria-label="策略创建四步向导"
-          className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-card p-2 lg:grid-cols-4"
-        >
-          {STEPS.map(({ step: sNum, title, desc, Icon }) => {
-            const isCurrent = step === sNum;
-            const isDone = step > sNum;
-            return (
-              <button
-                key={sNum}
-                type="button"
-                onClick={() => goToStep(sNum)}
-                className={cn(
-                  'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-all cursor-pointer',
-                  isCurrent
-                    ? 'border-ai bg-ai/10 text-foreground ring-1 ring-ai/30'
-                    : isDone
-                      ? 'border-buy/30 bg-buy/5 text-foreground hover:border-buy/50'
-                      : 'border-transparent bg-muted/40 text-muted-foreground hover:border-border hover:text-foreground'
-                )}
-              >
-                <div
-                  className={cn(
-                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-md ring-1',
-                    isCurrent
-                      ? 'bg-ai text-ai-foreground ring-ai'
-                      : isDone
-                        ? 'bg-buy/15 text-buy ring-buy/30'
-                        : 'bg-card text-muted-foreground ring-border'
-                  )}
-                >
-                  {isDone ? <Check className="h-3.5 w-3.5" /> : <Icon className="h-3.5 w-3.5" />}
-                </div>
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold">{title}</div>
-                  <div className="truncate text-[10px] text-muted-foreground">{desc}</div>
-                </div>
-              </button>
-            );
-          })}
-        </nav>
+      {view === 'studio' && activeStrategy && (
+        <StepperContext.Provider value={stepper}>
+          {step === 1 && (
+            <StepCreateStrategy
+              executionType={executionType}
+              onExecutionTypeChange={setExecutionType}
+              onProceedToCanvas={() => setStep(2)}
+            />
+          )}
+
+          {step === 2 && (
+            <StrategyCanvas
+              executionType={executionType}
+              onBackToCreate={() => setStep(1)}
+              onProceedToBacktest={() => setStep(3)}
+              onProceedToDeploy={() => setStep(4)}
+            />
+          )}
+
+          {step === 3 && (
+            <StrategyBacktestDrawer
+              strategy={activeStrategy}
+              onBackToCanvas={() => setStep(2)}
+              onProceedToDeploy={() => setStep(4)}
+            />
+          )}
+
+          {step === 4 && (
+            <StepDeployApproval
+              strategy={activeStrategy}
+              executionType={executionType}
+              onBackToBacktest={() => setStep(3)}
+              onDeployed={() => setView('running')}
+            />
+          )}
+        </StepperContext.Provider>
       )}
 
-      {/* 主内容区域 */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {view === 'studio' && activeStrategy && (
-          <div className="min-h-0 h-full overflow-hidden">
-            {step === 1 && (
-              <StepCreateStrategy
-                executionType={executionType}
-                onExecutionTypeChange={setExecutionType}
-                onProceedToCanvas={() => goToStep(2)}
-              />
-            )}
+      {view === 'hub' && (
+        <StrategyHubView
+          onOpenStudio={() => {
+            setStep(2);
+            setView('studio');
+          }}
+        />
+      )}
 
-            {step === 2 && (
-              <StrategyCanvas
-                executionType={executionType}
-                onBackToCreate={() => goToStep(1)}
-                onProceedToBacktest={() => goToStep(3)}
-                onProceedToDeploy={() => goToStep(4)}
-              />
-            )}
-
-            {step === 3 && (
-              <StrategyBacktestDrawer
-                strategy={activeStrategy}
-                onBackToCanvas={() => goToStep(2)}
-                onProceedToDeploy={() => goToStep(4)}
-              />
-            )}
-
-            {step === 4 && (
-              <StepDeployApproval
-                strategy={activeStrategy}
-                executionType={executionType}
-                onBackToBacktest={() => goToStep(3)}
-                onDeployed={() => setView('running')}
-              />
-            )}
-          </div>
-        )}
-
-        {view === 'hub' && (
-          <StrategyHubView
-            onOpenStudio={() => {
-              setStep(2);
-              setView('studio');
-            }}
-          />
-        )}
-
-        {view === 'running' && (
-          <MyStrategiesView
-            marked={false}
-            onEditStrategy={(strategyId) => {
-              setActiveStrategy(strategyId);
-              setStep(2);
-              setView('studio');
-            }}
-          />
-        )}
-      </div>
-    </main>
+      {view === 'running' && (
+        <MyStrategiesView
+          marked={false}
+          onEditStrategy={(strategyId) => {
+            setActiveStrategy(strategyId);
+            setStep(2);
+            setView('studio');
+          }}
+        />
+      )}
+    </div>
   );
 }

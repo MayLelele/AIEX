@@ -19,6 +19,8 @@ import {
 } from '@/shared/ai-pro/aiProStore';
 import type { SymbolCode } from '@/shared/binance/types';
 import { cn, formatSignedUsd, formatUsd } from '@/shared/lib/cn';
+import { DailyRiskPanel } from './DailyRiskPanel';
+import { LimitField } from './LimitField';
 import { TransferModal } from './TransferModal';
 
 const ALL_SYMBOLS: SymbolCode[] = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
@@ -62,11 +64,11 @@ export function AiAccountRiskPage() {
   }
 
   return (
-    <main className="flex h-full min-h-0 flex-col gap-3.5 overflow-y-auto p-3.5">
+    <main className="@container/risk flex h-full min-h-0 flex-col gap-3.5 overflow-y-auto p-3.5">
       <p className="text-xs text-muted-foreground">策略子账户使用独立演示账本。划转仅改变下方余额，模拟订单由交易台 AI 账户撮合。紧急熔断将停止自动交易并平掉所有 AI 模拟仓位。</p>
       {/* 顶部：资金隔离总览 + 全局紧急熔断 Kill Switch */}
-      <section className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-4 font-tabular">
+      <section className="grid grid-cols-1 gap-3 @4xl/risk:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-card p-4 @2xl/risk:grid-cols-4 font-tabular">
           <div>
             <div className="text-[11px] text-muted-foreground">演示主账户可用余额</div>
             <div className="mt-1 text-lg font-bold text-foreground">
@@ -152,6 +154,8 @@ export function AiAccountRiskPage() {
         </div>
       </section>
 
+      <DailyRiskPanel />
+
       {/* 中段：独立 AI 策略子账户管理 */}
       <section className="rounded-xl border border-border bg-card p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -194,7 +198,7 @@ export function AiAccountRiskPage() {
 
         {subError && <div className="mb-3 text-xs text-sell">{subError}</div>}
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 @xl/risk:grid-cols-2 @5xl/risk:grid-cols-3">
           {subAccounts.map((acc) => {
             const free = Math.max(0, acc.balanceUsd - acc.allocatedUsd);
             return (
@@ -258,7 +262,7 @@ export function AiAccountRiskPage() {
       </section>
 
       {/* 下段：五层权限矩阵 + 六道硬风控护栏 */}
-      <section className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
+      <section className="grid grid-cols-1 gap-3.5 @4xl/risk:grid-cols-2">
         {/* 权限矩阵 */}
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="mb-3 flex items-center gap-2">
@@ -366,71 +370,38 @@ export function AiAccountRiskPage() {
                 策略风控限额
               </h2>
               <p className="text-[11px] text-muted-foreground">
-                用于策略工作室的审批和本地模拟执行
+                审批和每次开仓前强制校验，AI 无法修改
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 text-xs font-tabular">
-            <label className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <span className="text-[11px] text-muted-foreground">单笔最大名义金额 (USDT)</span>
-              <input
-                type="number"
-                step={500}
-                value={guardrails.maxSingleOrderUsd}
-                onChange={(e) =>
-                  updateGuardrails({ maxSingleOrderUsd: Math.max(100, Number(e.target.value)) })
-                }
-                className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
-              />
-            </label>
-
-            <label className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <span className="text-[11px] text-muted-foreground">全局单日最大亏损熔断 (USDT)</span>
-              <input
-                type="number"
-                step={100}
-                value={guardrails.maxDailyLossUsd}
-                onChange={(e) =>
-                  updateGuardrails({ maxDailyLossUsd: Math.max(50, Number(e.target.value)) })
-                }
-                className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
-              />
-            </label>
-
-            <label className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <span className="text-[11px] text-muted-foreground">全局杠杆上限 (≤ 20x)</span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={guardrails.maxLeverage}
-                onChange={(e) =>
-                  updateGuardrails({
-                    maxLeverage: Math.min(20, Math.max(1, Number(e.target.value))),
-                  })
-                }
-                className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
-              />
-            </label>
-
-            <label className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <span className="text-[11px] text-muted-foreground">防胖手指最大价格偏离 (%)</span>
-              <input
-                type="number"
-                step={0.1}
-                min={0.2}
-                max={5}
-                value={guardrails.maxPriceDeviationPct}
-                onChange={(e) =>
-                  updateGuardrails({
-                    maxPriceDeviationPct: Math.min(5, Math.max(0.2, Number(e.target.value))),
-                  })
-                }
-                className="mt-1 w-full rounded border border-input bg-card px-2 py-1 text-xs text-foreground"
-              />
-            </label>
+          <div className="grid gap-x-3 gap-y-4 @md/risk:grid-cols-2">
+            <LimitField label="单日最大亏损 (USDT)" hint="全部 AI 策略合计，含浮亏" min={50} max={1_000_000} step={100}
+              value={guardrails.maxDailyLossUsd} onCommit={(v) => updateGuardrails({ maxDailyLossUsd: v })} />
+            <LimitField label="单笔最大名义金额 (USDT)" hint="每次开仓金额，含杠杆" min={100} max={1_000_000} step={500}
+              value={guardrails.maxSingleOrderUsd} onCommit={(v) => updateGuardrails({ maxSingleOrderUsd: v })} />
+            <LimitField label="每日最多开仓 (次)" hint="按单个策略计，0 为不限" min={0} max={200} integer
+              value={guardrails.maxDailyEntries} onCommit={(v) => updateGuardrails({ maxDailyEntries: v })} />
+            <LimitField label="开仓冷却 (分钟)" hint="距上次开仓或平仓，0 为不限" min={0} max={1440} step={5} integer
+              value={guardrails.cooldownMinutes} onCommit={(v) => updateGuardrails({ cooldownMinutes: v })} />
+            <LimitField label="杠杆上限 (倍)" hint="最高 20 倍" min={1} max={20} integer
+              value={guardrails.maxLeverage} onCommit={(v) => updateGuardrails({ maxLeverage: v })} />
+            <LimitField label="最大价格偏离 (%)" hint="现价与信号收盘价的差距" min={0.2} max={5} step={0.1}
+              value={guardrails.maxPriceDeviationPct} onCommit={(v) => updateGuardrails({ maxPriceDeviationPct: v })} />
           </div>
+
+          <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-lg border border-border p-3 text-xs">
+            <input
+              type="checkbox"
+              checked={guardrails.closeOnDailyLoss}
+              onChange={(e) => updateGuardrails({ closeOnDailyLoss: e.target.checked })}
+              className="mt-0.5 accent-ai"
+            />
+            <span>
+              <span className="font-medium text-foreground">日亏损熔断时自动平仓</span>
+              <span className="mt-0.5 block text-[11px] text-muted-foreground">关闭后只暂停策略，持仓保留，亏损可能继续扩大。</span>
+            </span>
+          </label>
 
           <div className="mt-3 rounded-lg border border-border bg-muted/30 p-2.5">
             <div className="mb-1.5 text-[11px] text-muted-foreground">允许 AI 交易币种白名单</div>

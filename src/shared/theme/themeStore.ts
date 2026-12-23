@@ -131,9 +131,9 @@ interface ThemeState {
 export const useThemeStore = create<ThemeState>()(
   persist(
     (set, get) => ({
-      activePresetId: DEFAULT_THEME_PRESETS[0].id,
+      activePresetId: DEFAULT_THEME_PRESETS[1].id,
       presets: DEFAULT_THEME_PRESETS,
-      tokens: DEFAULT_THEME_PRESETS[0].tokens,
+      tokens: DEFAULT_THEME_PRESETS[1].tokens,
 
       selectPreset: (presetId) => {
         const preset = get().presets.find((p) => p.id === presetId);
@@ -160,7 +160,7 @@ export const useThemeStore = create<ThemeState>()(
         if (index < 0) return;
         const next = presets.filter((preset) => preset.id !== activePresetId);
         const fallback = next[index] ?? next[index - 1];
-        const tokens = { ...(fallback?.tokens ?? DEFAULT_THEME_PRESETS[0].tokens) };
+        const tokens = { ...(fallback?.tokens ?? DEFAULT_THEME_PRESETS[1].tokens) };
         set({ presets: next, activePresetId: fallback?.id ?? 'custom', tokens });
         applyLchThemeToRoot(tokens, true);
       },
@@ -181,21 +181,24 @@ export const useThemeStore = create<ThemeState>()(
     }),
     {
       name: 'ai-futures-lch-theme-v1',
-      version: 3,
+      version: 4,
       migrate: (stored, version) => {
         const previous = stored as Partial<ThemeState> | undefined;
-        if (!previous || version > 2) return undefined;
+        if (!previous || version > 4) return undefined;
         const [dark, light] = DEFAULT_THEME_PRESETS;
         const oldDark = { ...dark.tokens, contrast: 39, baseC: version === 2 ? dark.tokens.baseC : 9.5 };
         const useNewDark = previous.activePresetId === dark.id &&
           (Object.keys(oldDark) as (keyof typeof oldDark)[]).every(key => previous.tokens?.[key] === oldDark[key]);
         if (version === 1 || version === 2) {
           return {
-            activePresetId: previous.activePresetId,
+            activePresetId: useNewDark ? light.id : previous.activePresetId,
             presets: previous.presets?.map(item => item.id === dark.id ? dark : item) ?? DEFAULT_THEME_PRESETS,
-            tokens: useNewDark ? dark.tokens : previous.tokens ?? dark.tokens,
+            tokens: useNewDark ? light.tokens : previous.tokens ?? dark.tokens,
           };
         }
+        // v4 起默认浅色：从未改过主题（仍为默认深色参数）的用户切换到浅色，自定义参数保留
+        const sameAsDark = previous.activePresetId === dark.id &&
+          (Object.keys(dark.tokens) as (keyof typeof dark.tokens)[]).every(key => previous.tokens?.[key] === dark.tokens[key]);
         const builtInIds = [dark.id, light.id, 'linear-obsidian'];
         const custom = (previous.presets ?? []).filter(preset => !builtInIds.includes(preset.id));
         const presets = [...DEFAULT_THEME_PRESETS, ...custom];
@@ -203,10 +206,10 @@ export const useThemeStore = create<ThemeState>()(
         if (previous.activePresetId === light.id) {
           return { presets, activePresetId: light.id, tokens: light.tokens };
         }
-        if (useNewDark || !previous.activePresetId || previous.activePresetId === 'linear-obsidian') {
-          return { presets, activePresetId: dark.id, tokens: dark.tokens };
+        if (useNewDark || sameAsDark || !previous.activePresetId || previous.activePresetId === 'linear-obsidian') {
+          return { presets, activePresetId: light.id, tokens: light.tokens };
         }
-        return { activePresetId: previous.activePresetId, tokens: previous.tokens ?? dark.tokens, presets };
+        return { activePresetId: previous.activePresetId, tokens: previous.tokens ?? light.tokens, presets };
       },
       partialize: ({ activePresetId, presets, tokens }) => ({ activePresetId, presets, tokens }),
       onRehydrateStorage: () => (state) => {

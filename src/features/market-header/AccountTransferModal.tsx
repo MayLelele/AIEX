@@ -29,11 +29,13 @@ export function AccountTransferModal({
   const [amountInput, setAmountInput] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
+  // 单独监听 open：父组件随行情重渲染时 onClose 引用会变，不能在那个 effect 里 setState
   useEffect(() => {
-    if (!open) {
-      setErrorMsg('');
-      return;
-    }
+    if (!open) setErrorMsg('');
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };

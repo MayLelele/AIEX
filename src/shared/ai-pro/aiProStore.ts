@@ -12,6 +12,7 @@ import {
   syncNodeSubtitles,
 } from './strategyCompiler';
 import { currentDayPnl, paperRuleFor, utcDay } from './paperSignal';
+import { dayLossBlock, RISK_LABEL, type RiskBlock } from './riskGuard';
 import type {
   AiAuditLog,
   AiPermissions,
@@ -22,11 +23,34 @@ import type {
   HubTemplate,
   StrategyBacktestMetrics,
   StrategyChatMessage,
+  DeploymentDecision,
+  RiskEvent,
   StrategyDeployment,
 } from './types';
 
 export const MAX_CONCURRENT_STRATEGIES = 10;
 export const MAX_SUB_ACCOUNTS = 10;
+const MAX_DECISIONS = 30;
+const MAX_RISK_EVENTS = 200;
+
+/** 已用完开仓次数且没有未了结仓位或委托 */
+export function entriesExhausted(dep: StrategyDeployment): boolean {
+  if (!dep.maxEntries || dep.tradesCount < dep.maxEntries) return false;
+  const { positions, openOrders } = usePaperStore.getState();
+  return ![...positions, ...openOrders].some((x) => x.deploymentId === dep.id);
+}
+
+/** 恢复或新部署前的日亏损检查 */
+export function currentLossBlock(dep: StrategyDeployment | null): RiskBlock | null {
+  const { deployments, guardrails } = useAiProStore.getState();
+  const { tickers } = useMarketStore.getState();
+  return dayLossBlock(dep, {
+    deployments,
+    guardrails,
+    positions: usePaperStore.getState().positions,
+    priceOf: (symbol) => tickers[symbol]?.lastPrice,
+  });
+}
 
 function prependLog(logs: AiAuditLog[], entry: AiAuditLog): AiAuditLog[] {
   return [entry, ...logs].slice(0, 80);
@@ -114,6 +138,9 @@ const INITIAL_GUARDRAILS: AiRiskGuardrails = {
   maxConcurrentStrategies: MAX_CONCURRENT_STRATEGIES,
   maxPriceDeviationPct: 1.5,
   symbolWhitelist: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
+  maxDailyEntries: 10,
+  cooldownMinutes: 15,
+  closeOnDailyLoss: true,
 };
 
 const INITIAL_LOGS: AiAuditLog[] = [
@@ -135,6 +162,73 @@ const INITIAL_LOGS: AiAuditLog[] = [
   },
 ];
 
+function createDemoRiskEvents(now = Date.now()): RiskEvent[] {
+  const dayStart = Date.UTC(
+    new Date(now).getUTCFullYear(),
+    new Date(now).getUTCMonth(),
+    new Date(now).getUTCDate()
+  );
+  const ago = (mins: number) => Math.max(dayStart + 60_000, now - mins * 60_000);
+  return [
+    {
+      id: 'risk-demo-1',
+      at: ago(8),
+      kind: 'BLOCK',
+      code: 'COOLDOWN',
+      strategyName: 'BTC 趋势突破 · 顺势追踪策略',
+      message: '距上次成交不足 15 分钟，还需等待 9 分钟',
+    },
+    {
+      id: 'risk-demo-2',
+      at: ago(21),
+      kind: 'BLOCK',
+      code: 'PRICE_DEVIATION',
+      strategyName: 'BTC 趋势突破 · 顺势追踪策略',
+      message: '现价与信号价偏离 2.14%，超出上限 1.5%',
+    },
+    {
+      id: 'risk-demo-3',
+      at: ago(38),
+      kind: 'BLOCK',
+      code: 'COOLDOWN',
+      strategyName: 'ETH 波段均值回归',
+      message: '距上次成交不足 15 分钟，还需等待 6 分钟',
+    },
+    {
+      id: 'risk-demo-4',
+      at: ago(54),
+      kind: 'BLOCK',
+      code: 'DAILY_ENTRIES',
+      strategyName: 'SOL 高频突破网格',
+      message: '该策略今日已开仓 10 次，达到上限 10 次',
+    },
+    {
+      id: 'risk-demo-5',
+      at: ago(79),
+      kind: 'BLOCK',
+      code: 'PRICE_DEVIATION',
+      strategyName: 'ETH 波段均值回归',
+      message: '现价与信号价偏离 1.82%，超出上限 1.5%',
+    },
+    {
+      id: 'risk-demo-6',
+      at: ago(106),
+      kind: 'BLOCK',
+      code: 'LEVERAGE',
+      strategyName: 'SOL 高频突破网格',
+      message: '杠杆 18x 超出上限 15x',
+    },
+    {
+      id: 'risk-demo-7',
+      at: ago(134),
+      kind: 'BLOCK',
+      code: 'ORDER_SIZE',
+      strategyName: 'BTC 趋势突破 · 顺势追踪策略',
+      message: '单笔开仓 6,200 U 超出上限 5,000 U',
+    },
+  ];
+}
+
 interface AiProState {
   strategies: AiStrategy[];
   activeStrategyId: string;
@@ -147,6 +241,7 @@ interface AiProState {
   guardrails: AiRiskGuardrails;
   killSwitchActive: boolean;
   auditLogs: AiAuditLog[];
+  riskEvents: RiskEvent[];
 
   setActiveStrategy: (id: string) => void;
   setSelectedNode: (nodeId: string) => void;
@@ -159,6 +254,10 @@ interface AiProState {
     nodeId: string,
     paramKey: string,
     value: string | number | boolean
+  ) => void;
+  applyNodeParams: (
+    strategyId: string,
+    patches: Array<{ nodeId: string; paramKey: string; value: string | number | boolean }>
   ) => void;
   toggleNodeEnabled: (strategyId: string, nodeId: string) => void;
   runAutomatedCodeCheck: (strategyId: string) => Promise<boolean>;
@@ -174,8 +273,11 @@ interface AiProState {
     maxDailyLossUsd: number;
     approvedVersion: string;
     durationHours: number;
+    maxEntries?: number;
   }) => { ok: boolean; error?: string };
   claimPaperBar: (deploymentId: string, closeAt: number) => boolean;
+  recordDecision: (deploymentId: string, decision: DeploymentDecision) => void;
+  recordRiskEvent: (event: Omit<RiskEvent, 'id' | 'at'>) => void;
   pauseDeployment: (deploymentId: string) => void;
   resumeDeployment: (deploymentId: string) => void;
   deactivateDeployment: (deploymentId: string) => void;
@@ -220,6 +322,7 @@ export const useAiProStore = create<AiProState>()(
       guardrails: INITIAL_GUARDRAILS,
       killSwitchActive: false,
       auditLogs: INITIAL_LOGS,
+      riskEvents: createDemoRiskEvents(),
 
       setActiveStrategy: (id) => set({ activeStrategyId: id, selectedNodeId: 'node-signal' }),
       setSelectedNode: (nodeId) => set({ selectedNodeId: nodeId }),
@@ -332,20 +435,22 @@ export const useAiProStore = create<AiProState>()(
         }));
       },
 
-      updateNodeParam: (strategyId, nodeId, paramKey, value) => {
+      updateNodeParam: (strategyId, nodeId, paramKey, value) =>
+        get().applyNodeParams(strategyId, [{ nodeId, paramKey, value }]),
+
+      applyNodeParams: (strategyId, patches) => {
         const now = Date.now();
         set((state) => {
           const strategies = state.strategies.map((s) => {
             if (s.id !== strategyId) return s;
             const nextNodes = syncNodeSubtitles(
-              s.nodes.map((n) =>
-                n.id !== nodeId
-                  ? n
-                  : {
-                      ...n,
-                      params: n.params.map((p) => (p.key === paramKey ? { ...p, value } : p)),
-                    }
-              )
+              s.nodes.map((n) => ({
+                ...n,
+                params: n.params.map((p) => {
+                  const patch = patches.find((x) => x.nodeId === n.id && x.paramKey === p.key);
+                  return patch ? { ...p, value: patch.value } : p;
+                }),
+              }))
             );
             const dataNode = nextNodes.find((n) => n.id === 'node-data');
             const execNode = nextNodes.find((n) => n.id === 'node-exec');
@@ -516,6 +621,9 @@ export const useAiProStore = create<AiProState>()(
         }
 
 
+        const lossBlock = currentLossBlock(null);
+        if (lossBlock) return { ok: false, error: `${lossBlock.message}，明日额度重置后再部署` };
+
         const activeCount = state.deployments.filter((d) => d.status !== 'DEACTIVATED').length;
         if (activeCount >= state.guardrails.maxConcurrentStrategies) {
           return {
@@ -573,6 +681,7 @@ export const useAiProStore = create<AiProState>()(
           approvedAt: now,
           paperRule,
           authorizedUntil: now + input.durationHours * 3_600_000,
+          maxEntries: input.maxEntries,
           updatedAt: now,
         };
 
@@ -613,6 +722,29 @@ export const useAiProStore = create<AiProState>()(
         return true;
       },
 
+      recordDecision: (deploymentId, decision) =>
+        set((state) => ({
+          deployments: state.deployments.map((d) =>
+            d.id === deploymentId ? { ...d, decisions: [decision, ...(d.decisions ?? [])].slice(0, MAX_DECISIONS) } : d
+          ),
+        })),
+
+      recordRiskEvent: (event) => {
+        const now = Date.now();
+        const id = `risk-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        set((state) => ({
+          riskEvents: [{ ...event, id, at: now }, ...state.riskEvents].slice(0, MAX_RISK_EVENTS),
+          auditLogs: prependLog(state.auditLogs, {
+            id: `log-${id}`,
+            timestamp: now,
+            category: 'RISK',
+            severity: event.kind === 'BREAKER' ? 'CRITICAL' : 'WARNING',
+            summary: `${event.kind === 'BREAKER' ? '触发熔断' : '拦截开仓'}：${RISK_LABEL[event.code]}${event.strategyName ? ` · ${event.strategyName}` : ''}`,
+            detail: event.message,
+          }),
+        }));
+      },
+
       pauseDeployment: (deploymentId) => {
         const now = Date.now();
         const target = get().deployments.find((d) => d.id === deploymentId);
@@ -635,7 +767,7 @@ export const useAiProStore = create<AiProState>()(
         if (get().killSwitchActive) return;
         const now = Date.now();
         const target = get().deployments.find((d) => d.id === deploymentId);
-        if (!target?.paperRule || (target.authorizedUntil ?? 0) <= now || currentDayPnl(target, now) <= -Math.min(target.maxDailyLossUsd, get().guardrails.maxDailyLossUsd)) return;
+        if (!target?.paperRule || entriesExhausted(target) || (target.authorizedUntil ?? 0) <= now || currentLossBlock(target)) return;
         set((state) => ({
           deployments: state.deployments.map((d) =>
             d.id === deploymentId ? { ...d, status: 'RUNNING', resumedAt: now, updatedAt: now } : d
@@ -698,7 +830,14 @@ export const useAiProStore = create<AiProState>()(
         const now = Date.now();
         set((state) => ({
           deployments: state.deployments.map((d) =>
-            d.id === deploymentId ? { ...d, tradesCount: d.tradesCount + 1, updatedAt: now } : d
+            d.id === deploymentId ? {
+                  ...d,
+                  tradesCount: d.tradesCount + 1,
+                  dayEntriesDate: utcDay(now),
+                  dayEntries: (d.dayEntriesDate === utcDay(now) ? (d.dayEntries ?? 0) : 0) + 1,
+                  lastTradeAt: now,
+                  updatedAt: now,
+                } : d
           ),
           auditLogs: prependLog(state.auditLogs, {
             id: `log-open-${now}`,
@@ -717,7 +856,7 @@ export const useAiProStore = create<AiProState>()(
         set((state) => ({
           deployments: state.deployments.map((d) =>
             d.id === deploymentId
-              ? { ...d, pnlUsd: +(d.pnlUsd + realizedPnl).toFixed(2), dailyPnlDate: utcDay(now), dailyPnlUsd: +(currentDayPnl(d, now) + realizedPnl).toFixed(2), updatedAt: now }
+              ? { ...d, pnlUsd: +(d.pnlUsd + realizedPnl).toFixed(2), dailyPnlDate: utcDay(now), dailyPnlUsd: +(currentDayPnl(d, now) + realizedPnl).toFixed(2), lastTradeAt: now, updatedAt: now }
               : d
           ),
           subAccounts: state.subAccounts.map((a) =>
@@ -937,6 +1076,7 @@ export const useAiProStore = create<AiProState>()(
         guardrails: state.guardrails,
         killSwitchActive: state.killSwitchActive,
         auditLogs: state.auditLogs,
+        riskEvents: state.riskEvents,
       }),
       merge: (persisted, current) => {
         const p = (persisted as Partial<AiProState> | undefined) ?? {};
@@ -952,6 +1092,9 @@ export const useAiProStore = create<AiProState>()(
         return {
           ...current,
           ...p,
+          // 旧存档没有新增的限额字段，用默认值补齐
+          guardrails: { ...current.guardrails, ...p.guardrails },
+          riskEvents: p.riskEvents?.length ? p.riskEvents : current.riskEvents,
           deployments: (p.deployments ?? current.deployments).map((d) => !d.paperRule && d.status === 'RUNNING' ? { ...d, status: 'PAUSED' as const } : d),
           chatMessages: cleanedMessages,
         };

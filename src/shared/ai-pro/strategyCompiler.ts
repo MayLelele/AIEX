@@ -31,7 +31,7 @@ export const HUB_TEMPLATES: HubTemplate[] = [
   },
   {
     id: 'hub-eth-reversion',
-    name: 'ETH 布林极值 · 高胜率均值回归',
+    name: 'ETH 布林极值 · 均值回归',
     category: 'TRADING',
     tag: '永续合约 · 震荡',
     symbol: 'ETHUSDT',

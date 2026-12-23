@@ -6,7 +6,13 @@
 ## 数据流
 aiProStore 保存独立的模拟子账户账本，划转不改变交易台余额。订单由 paperStore 撮合。
 
+`DailyRiskPanel` 通过 `@/shared/ai-pro/useDailyRisk` 读取今日亏损、开仓频率和拦截记录，与引擎共用 `riskGuard` 的判断函数。
+
 ## 交互关键点
+- 日亏损含浮亏，按全部 AI 策略合计，80% 预警、100% 熔断。不含 AI 自动交易和手动单。
+- 限额由 `LimitField` 在失焦或回车后生效。
+- 面板用 `@container/risk` 断点适配宽度，不用视口断点。
+
 全局熔断暂停策略和自动交易，平掉 AI 仓位并撤销 AI 挂单。解除后需手动恢复。
 
 ## 待办扩展

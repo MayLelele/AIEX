@@ -8,11 +8,9 @@ import {
   Bot,
   Check,
   Database,
-  Rocket,
   Save,
   ShieldCheck,
   Sparkles,
-  Workflow,
   Zap,
   ZoomIn,
   ZoomOut,
@@ -22,7 +20,18 @@ import type { CanvasNodeKind, StrategyNode } from '@/shared/ai-pro/types';
 import { useMarketStore } from '@/shared/binance/marketStore';
 import { openDesk } from '@/shared/layout/deskNavigation';
 import { cn, formatPrice } from '@/shared/lib/cn';
+import { INERT_PARAMS, RuleSummary } from './RuleSummary';
 import type { StrategyExecutionType } from './StepCreateStrategy';
+import {
+  btnBuy,
+  btnGhost,
+  btnPrimary,
+  btnSecondary,
+  Field,
+  fieldClass,
+  Segmented,
+  StepBar,
+} from './studioUi';
 
 function NodeIcon({ kind }: { kind: CanvasNodeKind }) {
   if (kind === 'DATA_SOURCE') return <Database className="h-4 w-4" />;
@@ -107,384 +116,315 @@ export function StrategyCanvas({
   }
 
   const selectedWarning = getNodeRiskWarning(selectedNode);
-
   return (
-    <section className="flex h-full min-h-0 flex-col rounded-xl border border-border bg-card">
-      {/* 顶部画布工具栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2">
-        <div className="flex items-center gap-2">
-          <Workflow className="h-4 w-4 text-ai" />
-          <span className="text-xs font-semibold text-foreground">可视化策略画布</span>
-          <span className="rounded bg-ai/15 px-2 py-0.5 text-[10px] font-medium text-ai">
-            {executionType === 'ONE_SHOT' ? '单笔交易 · 触发一次即结束' : '连续交易 · 循环监听信号'}
-          </span>
-        </div>
-
-        {/* 状态徽章与画布快捷操作 */}
-        <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <div className="flex items-center gap-1.5 px-1 py-0.5">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <StepBar
+        actions={
+          <>
+            <button type="button" onClick={onBackToCreate} className={cn(btnGhost, 'hidden @2xl/studio:inline-flex')}>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              上一步
+            </button>
             <button
               type="button"
-              onClick={() => setDryRunStep(0)}
-              disabled={dryRunStep >= 0}
-              className="inline-flex items-center gap-1 rounded-md bg-ai/15 px-2 py-0.5 font-medium text-ai ring-1 ring-ai/30 hover:bg-ai/25 disabled:opacity-60 cursor-pointer"
-              title="逐节点高亮模拟策略执行链路"
+              onClick={() => {
+                renameStrategy(strategy.id, strategy.name);
+                setDraftSaved(true);
+                window.setTimeout(() => setDraftSaved(false), 2500);
+              }}
+              className={draftSaved ? btnBuy : btnSecondary}
+              title="草稿可在策略管理中心查看"
             >
-              <Sparkles className="h-3 w-3" />
-              {dryRunStep >= 0 ? '演练中...' : '全链路演练'}
+              {draftSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+              {draftSaved ? '已保存草稿' : '保存草稿'}
             </button>
-            <div className="hidden items-center gap-0.5 rounded-md border border-border bg-muted px-1 py-0.5 sm:inline-flex font-tabular">
+            <button type="button" onClick={onProceedToDeploy} className={btnSecondary}>
+              <span>
+                跳过回测<span className="hidden @2xl/studio:inline">，直接审批</span>
+              </span>
+            </button>
+            <button type="button" onClick={onProceedToBacktest} className={btnPrimary}>
+              下一步：策略回测
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </>
+        }
+      >
+        <span className="hidden text-xs text-muted-foreground @4xl/studio:inline">
+          {executionType === 'ONE_SHOT' ? '单笔交易' : '连续交易'}
+        </span>
+        {strategy.needsReapproval && (
+          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning">
+            逻辑已变更 · 需重新审批
+          </span>
+        )}
+      </StepBar>
+
+      {/* 窄面板：参数区固定在下半部，点选节点后无需滚动即可调参 */}
+      <div className="flex min-h-0 flex-1 flex-col @3xl/studio:grid @3xl/studio:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="flex min-h-0 flex-1 flex-col bg-background/50">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11px] text-muted-foreground">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSymbol(strategy.symbol);
+                openDesk('chart');
+              }}
+              className="inline-flex items-center gap-1 font-tabular transition-colors hover:text-foreground cursor-pointer"
+              title="在交易台打开图表"
+            >
+              {strategy.symbol} 现价{' '}
+              <strong className={cn(liveTicker?.priceChangePercent >= 0 ? 'text-buy' : 'text-sell')}>
+                {formatPrice(liveTicker?.lastPrice, strategy.symbol)}
+              </strong>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(85, z - 10))}
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                title="缩小画布"
+                onClick={() => setDryRunStep(0)}
+                disabled={dryRunStep >= 0}
+                className={btnGhost}
+                title="逐节点高亮模拟策略执行链路"
               >
-                <ZoomOut className="h-3 w-3" />
+                <Sparkles className="h-3.5 w-3.5 text-ai" />
+                {dryRunStep >= 0 ? '演练中...' : '全链路演练'}
               </button>
-              <span className="px-1 text-[10px] text-muted-foreground">{zoom}%</span>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.min(115, z + 10))}
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                title="放大画布"
-              >
-                <ZoomIn className="h-3 w-3" />
-              </button>
-            </div>
-          </div>
-
-          {strategy.needsReapproval && (
-            <span className="rounded bg-warning/15 px-2 py-0.5 font-medium text-warning ring-1 ring-warning/30">
-              逻辑已变更 · 需重新审批
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* 中间主体区 */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        <div className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px]">
-            {/* 左侧：可视化节点画布 */}
-            <div className="flex flex-col overflow-y-auto bg-background/50 p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>点击模块实时调参 · 节点自动校验全局风控护栏</span>
+              <div className="hidden items-center rounded-md bg-muted p-0.5 font-tabular @md/studio:inline-flex">
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveSymbol(strategy.symbol);
-                    openDesk('chart');
-                  }}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 font-tabular text-foreground hover:text-ai cursor-pointer"
+                  onClick={() => setZoom((z) => Math.max(85, z - 10))}
+                  className="flex h-6 w-6 items-center justify-center rounded hover:text-foreground cursor-pointer"
+                  title="缩小画布"
+                  aria-label="缩小画布"
                 >
-                  <span>
-                    {strategy.symbol} 现价{' '}
-                    <strong className={cn(liveTicker?.priceChangePercent >= 0 ? 'text-buy' : 'text-sell')}>
-                      {formatPrice(liveTicker?.lastPrice, strategy.symbol)}
-                    </strong>
-                  </span>
-                  <ArrowUpRight className="h-3 w-3" />
+                  <ZoomOut className="h-3 w-3" />
+                </button>
+                <span className="w-9 text-center">{zoom}%</span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(115, z + 10))}
+                  className="flex h-6 w-6 items-center justify-center rounded hover:text-foreground cursor-pointer"
+                  title="放大画布"
+                  aria-label="放大画布"
+                >
+                  <ZoomIn className="h-3 w-3" />
                 </button>
               </div>
-
-              {/* 节点流程图 */}
-              <div
-                className="mx-auto flex w-full max-w-xl flex-col items-center origin-top transition-transform duration-150"
-                style={{ transform: `scale(${zoom / 100})` }}
-              >
-                {strategy.nodes.map((node, index) => {
-                  const isSelected = node.id === selectedNode.id;
-                  const isDryActive = dryRunStep === index;
-                  const isDryPassed = dryRunStep > index;
-                  const warn = getNodeRiskWarning(node);
-
-                  return (
-                    <div key={node.id} className="flex w-full flex-col items-center">
-                      {index > 0 && (
-                        <svg width="24" height="28" viewBox="0 0 24 28" className="my-0.5">
-                          <line
-                            x1="12"
-                            y1="0"
-                            x2="12"
-                            y2="24"
-                            stroke={
-                              isDryPassed || isDryActive
-                                ? 'var(--buy)'
-                                : node.enabled
-                                  ? 'var(--ai)'
-                                  : 'var(--border)'
-                            }
-                            strokeWidth={isDryActive ? '2.5' : '2'}
-                            strokeDasharray="4 4"
-                            className={node.enabled ? 'flow-edge-live' : undefined}
-                          />
-                          <polygon
-                            points="8,20 16,20 12,27"
-                            fill={
-                              isDryPassed || isDryActive
-                                ? 'var(--buy)'
-                                : node.enabled
-                                  ? 'var(--ai)'
-                                  : 'var(--border)'
-                            }
-                          />
-                        </svg>
-                      )}
-
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setSelectedNode(node.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') setSelectedNode(node.id);
-                        }}
-                        className={cn(
-                          'group w-full rounded-xl border p-3.5 text-left transition-all cursor-pointer',
-                          isDryActive
-                            ? 'border-buy bg-buy/5 ring-2 ring-buy/40 shadow-lg'
-                            : warn
-                              ? 'border-sell/70 bg-card ring-1 ring-sell/30'
-                              : isSelected
-                                ? 'border-ai bg-card ring-1 ring-ai/40 shadow-lg'
-                                : 'border-border bg-card/80 hover:border-ring',
-                          !node.enabled && 'opacity-55'
-                        )}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
-                            <div
-                              className={cn(
-                                'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1',
-                                isDryActive || isDryPassed
-                                  ? 'bg-buy/15 text-buy ring-buy/40'
-                                  : node.kind === 'EXIT_GUARD'
-                                    ? 'bg-buy/10 text-buy ring-buy/30'
-                                    : node.kind === 'AI_RISK_FILTER'
-                                      ? 'bg-ai/15 text-ai ring-ai/30'
-                                      : node.kind === 'EXECUTION'
-                                        ? 'bg-warning/15 text-warning ring-warning/30'
-                                        : 'bg-secondary text-foreground ring-border'
-                              )}
-                            >
-                              <NodeIcon kind={node.kind} />
-                            </div>
-                            <div>
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
-                                <span>
-                                  {index + 1}. {node.title}
-                                </span>
-                                {!node.enabled && (
-                                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                    已停用
-                                  </span>
-                                )}
-                                {isDryActive && (
-                                  <span className="rounded bg-buy/15 px-1.5 py-0.5 text-[10px] text-buy">
-                                    执行校验中...
-                                  </span>
-                                )}
-                                {isDryPassed && (
-                                  <span className="rounded bg-buy/15 px-1.5 py-0.5 text-[10px] text-buy">
-                                    ✓ 通过
-                                  </span>
-                                )}
-                              </div>
-                              <div className="mt-0.5 text-[11px] text-muted-foreground font-tabular">
-                                {node.subtitle}
-                              </div>
-                            </div>
-                          </div>
-
-                        </div>
-
-                        {/* 关键参数胶囊预览 */}
-                        <div className="mt-2.5 flex flex-wrap gap-1.5 p-1 font-tabular">
-                          {node.params.slice(0, 4).map((p) => (
-                            <span
-                              key={p.key}
-                              className="rounded bg-muted/80 px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                            >
-                              {p.label}:{' '}
-                              <strong className="font-medium text-foreground">
-                                {typeof p.value === 'boolean'
-                                  ? p.value
-                                    ? '开启'
-                                    : '关闭'
-                                  : `${p.value}${p.unit ?? ''}`}
-                              </strong>
-                            </span>
-                          ))}
-                        </div>
-
-                        {warn && (
-                          <div className="mt-2 flex items-center gap-1.5 rounded-md bg-sell/10 px-2 py-1 text-[10px] text-sell">
-                            <AlertTriangle className="h-3 w-3 shrink-0" />
-                            <span>风控冲突：{warn}</span>
-                          </div>
-                        )}
-
-                        {node.annotation && (
-                          <div className="mt-2 rounded-md bg-ai/10 px-2 py-1 text-[10px] text-ai">
-                            批注指令：{node.annotation}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
             </div>
+          </div>
 
-            {/* 右侧：模块参数检查器 (Inspector) */}
-            <aside className="flex min-h-0 flex-col border-t border-border bg-card lg:border-t-0 lg:border-l">
-              <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
-                <div>
-                  <div className="text-xs font-semibold text-foreground">{selectedNode.title}</div>
-                  <div className="text-[11px] text-muted-foreground">模块参数配置 · 实时编译</div>
-                </div>
-                {selectedNode.optional && (
-                  <button
-                    type="button"
-                    onClick={() => toggleNodeEnabled(strategy.id, selectedNode.id)}
-                    className={cn(
-                      'rounded-md px-2 py-1 text-[11px] font-medium ring-1 cursor-pointer',
-                      selectedNode.enabled
-                        ? 'bg-buy/15 text-buy ring-buy/30'
-                        : 'bg-muted text-muted-foreground ring-border'
+          <div className="min-h-0 flex-1 overflow-auto px-4 pb-4 pt-1">
+            <div
+              className="mx-auto flex w-full max-w-xl origin-top flex-col items-center transition-transform duration-150"
+              style={{ transform: `scale(${zoom / 100})` }}
+            >
+              <section aria-label="实际执行规则" className="mb-4 w-full rounded-xl border border-ai/30 bg-ai/5 p-4">
+                <h3 className="mb-3 text-[13px] font-semibold text-foreground">模拟盘会这样执行</h3>
+                <RuleSummary strategy={strategy} oneShot={executionType === 'ONE_SHOT'} />
+              </section>
+              {strategy.nodes.map((node, index) => {
+                const isSelected = node.id === selectedNode.id;
+                const isDryActive = dryRunStep === index;
+                const isDryPassed = dryRunStep > index;
+                const warn = getNodeRiskWarning(node);
+                const edgeColor =
+                  isDryPassed || isDryActive ? 'var(--buy)' : node.enabled ? 'var(--ai)' : 'var(--border)';
+
+                return (
+                  <div key={node.id} className="flex w-full flex-col items-center">
+                    {index > 0 && (
+                      <svg width="24" height="22" viewBox="0 0 24 22" aria-hidden="true">
+                        <line
+                          x1="12"
+                          y1="0"
+                          x2="12"
+                          y2="16"
+                          stroke={edgeColor}
+                          strokeWidth={isDryActive ? '2.5' : '1.5'}
+                          strokeDasharray="4 4"
+                          className={node.enabled ? 'flow-edge-live' : undefined}
+                        />
+                        <polygon points="8.5,15 15.5,15 12,21" fill={edgeColor} />
+                      </svg>
                     )}
-                  >
-                    {selectedNode.enabled ? '已启用' : '已关闭'}
-                  </button>
-                )}
-              </div>
 
-              <div className="flex-1 space-y-3 overflow-y-auto p-3.5 text-xs">
-                {selectedWarning && (
-                  <div className="flex items-start gap-1.5 rounded-lg border border-sell/40 bg-sell/10 p-2.5 text-[11px] text-sell">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{selectedWarning}，请调低参数或在「账户风控」放宽上限。</span>
-                  </div>
-                )}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedNode(node.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedNode(node.id);
+                        }
+                      }}
+                      className={cn(
+                        'w-full rounded-xl border bg-card px-3.5 py-3 text-left transition-colors cursor-pointer',
+                        isDryActive
+                          ? 'border-buy bg-buy/5'
+                          : warn
+                            ? 'border-sell/70'
+                            : isSelected
+                              ? 'border-ai'
+                              : 'border-border hover:border-ring',
+                        !node.enabled && 'opacity-55'
+                      )}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={cn(
+                            'flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-secondary',
+                            isDryActive || isDryPassed ? 'text-buy' : isSelected ? 'text-ai' : 'text-muted-foreground'
+                          )}
+                        >
+                          <NodeIcon kind={node.kind} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-foreground">
+                            <span>
+                              {index + 1}. {node.title}
+                            </span>
+                            {!node.enabled && (
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                已停用
+                              </span>
+                            )}
+                            {isDryActive && (
+                              <span className="rounded bg-buy/15 px-1.5 py-0.5 text-[10px] font-medium text-buy">
+                                执行校验中...
+                              </span>
+                            )}
+                            {isDryPassed && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-buy/15 px-1.5 py-0.5 text-[10px] font-medium text-buy">
+                                <Check className="h-2.5 w-2.5" />
+                                通过
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-muted-foreground font-tabular">
+                            {node.subtitle}
+                          </div>
+                        </div>
+                      </div>
 
-                {selectedNode.params.map((param) => (
-                  <div key={param.key} className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] text-muted-foreground">{param.label}</label>
-                      {param.unit && (
-                        <span className="text-[10px] text-muted-foreground/80">{param.unit}</span>
+                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground font-tabular">
+                        {node.params.filter((p) => !INERT_PARAMS.has(p.key)).slice(0, 4).map((p) => (
+                          <span key={p.key}>
+                            {p.label}{' '}
+                            <span className="font-medium text-foreground">
+                              {typeof p.value === 'boolean'
+                                ? p.value
+                                  ? '开启'
+                                  : '关闭'
+                                : `${p.value}${p.unit ?? ''}`}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+
+                      {warn && (
+                        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-sell">
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          <span>风控冲突：{warn}</span>
+                        </div>
+                      )}
+
+                      {node.annotation && (
+                        <div className="mt-2 text-[11px] text-ai">批注指令：{node.annotation}</div>
                       )}
                     </div>
-
-                    {param.type === 'select' && (
-                      <select
-                        value={String(param.value)}
-                        onChange={(e) =>
-                          updateNodeParam(strategy.id, selectedNode.id, param.key, e.target.value)
-                        }
-                        className="w-full rounded-lg border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground"
-                      >
-                        {param.options?.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    {param.type === 'number' && (
-                      <input
-                        type="number"
-                        min={param.min}
-                        max={param.max}
-                        step={param.step ?? 1}
-                        value={Number(param.value)}
-                        onChange={(e) =>
-                          updateNodeParam(
-                            strategy.id,
-                            selectedNode.id,
-                            param.key,
-                            Number(e.target.value)
-                          )
-                        }
-                        className="w-full rounded-lg border border-input bg-muted px-2.5 py-1.5 text-xs text-foreground font-tabular"
-                      />
-                    )}
-
-                    {param.type === 'boolean' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateNodeParam(strategy.id, selectedNode.id, param.key, !param.value)
-                        }
-                        className={cn(
-                          'flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs transition-colors cursor-pointer',
-                          param.value
-                            ? 'border-buy/40 bg-buy/10 text-buy'
-                            : 'border-border bg-muted text-muted-foreground'
-                        )}
-                      >
-                        <span>{param.value ? '已开启' : '已关闭'}</span>
-                        <span className="text-[10px]">点击切换</span>
-                      </button>
-                    )}
                   </div>
-                ))}
-
-              </div>
-            </aside>
+                );
+              })}
+            </div>
           </div>
-      </div>
+        </div>
 
-      {/* 底部步骤导航 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onBackToCreate}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary cursor-pointer"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            上一步：创建策略
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              renameStrategy(strategy.id, strategy.name);
-              setDraftSaved(true);
-              window.setTimeout(() => setDraftSaved(false), 2500);
-            }}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
-              draftSaved
-                ? 'border-buy/40 bg-buy/10 text-buy'
-                : 'border-border bg-card text-foreground hover:bg-secondary'
+        {/* 参数检查器 */}
+        <aside className="flex max-h-[45%] min-h-0 shrink-0 flex-col border-t border-border @3xl/studio:max-h-none @3xl/studio:border-l @3xl/studio:border-t-0">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-foreground">{selectedNode.title}</div>
+              <div className="text-[11px] text-muted-foreground">参数修改后实时编译</div>
+            </div>
+            {selectedNode.optional && (
+              <button
+                type="button"
+                aria-pressed={selectedNode.enabled}
+                onClick={() => toggleNodeEnabled(strategy.id, selectedNode.id)}
+                className={selectedNode.enabled ? btnBuy : btnSecondary}
+              >
+                {selectedNode.enabled ? '已启用' : '已关闭'}
+              </button>
             )}
-          >
-            {draftSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
-            {draftSaved ? '已保存草稿（可在策略管理中心查看）' : '保存策略草稿'}
-          </button>
-        </div>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onProceedToDeploy}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            <Rocket className="h-3.5 w-3.5" />
-            跳过回测，直接审批
-          </button>
-          <button
-            type="button"
-            onClick={onProceedToBacktest}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 cursor-pointer"
-          >
-            下一步：策略回测
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            {selectedWarning && (
+              <div className="mb-3 flex items-start gap-1.5 rounded-md bg-sell/10 p-2.5 text-[11px] text-sell">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{selectedWarning}，请调低参数或在「账户风控」放宽上限。</span>
+              </div>
+            )}
+
+            <div className="grid gap-3 @md/studio:grid-cols-2 @3xl/studio:grid-cols-1">
+              {selectedNode.params.map((param) => (
+                <Field
+                  key={param.key}
+                  label={param.label}
+                  extra={INERT_PARAMS.has(param.key) ? <span className="shrink-0 text-warning">暂不参与执行</span> : param.unit}
+                >
+                  {param.type === 'select' && (
+                    <select
+                      aria-label={param.label}
+                      value={String(param.value)}
+                      onChange={(e) => updateNodeParam(strategy.id, selectedNode.id, param.key, e.target.value)}
+                      className={fieldClass}
+                    >
+                      {param.options?.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {param.type === 'number' && (
+                    <input
+                      type="number"
+                      aria-label={param.label}
+                      min={param.min}
+                      max={param.max}
+                      step={param.step ?? 1}
+                      value={Number(param.value)}
+                      onChange={(e) =>
+                        updateNodeParam(strategy.id, selectedNode.id, param.key, Number(e.target.value))
+                      }
+                      className={fieldClass}
+                    />
+                  )}
+
+                  {param.type === 'boolean' && (
+                    <Segmented
+                      label={param.label}
+                      className="flex w-full"
+                      value={param.value ? 'on' : 'off'}
+                      onChange={(v) => updateNodeParam(strategy.id, selectedNode.id, param.key, v === 'on')}
+                      options={[
+                        { id: 'on', label: '开启' },
+                        { id: 'off', label: '关闭' },
+                      ]}
+                    />
+                  )}
+                </Field>
+              ))}
+            </div>
+          </div>
+        </aside>
       </div>
-    </section>
+    </div>
   );
 }

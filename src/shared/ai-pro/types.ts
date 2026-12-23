@@ -74,6 +74,40 @@ export interface AiStrategy {
   updatedAt: number;
 }
 
+export type RiskCode =
+  | 'DAILY_LOSS'
+  | 'ACCOUNT_LOSS'
+  | 'DAILY_ENTRIES'
+  | 'COOLDOWN'
+  | 'PRICE_DEVIATION'
+  | 'ORDER_SIZE'
+  | 'LEVERAGE'
+  | 'WHITELIST'
+  | 'PERMISSION';
+
+/** BLOCK：拦下一次开仓；BREAKER：日亏损触发熔断 */
+export interface RiskEvent {
+  id: string;
+  at: number;
+  kind: 'BLOCK' | 'BREAKER';
+  code: RiskCode;
+  message: string;
+  strategyName?: string;
+}
+
+export type DecisionOutcome = 'NO_SIGNAL' | 'OPENED' | 'CLOSED' | 'HELD' | 'BLOCKED';
+
+/** 引擎对一根已收盘 K 线的判断记录 */
+export interface DeploymentDecision {
+  barCloseAt: number;
+  close: number;
+  fast: number;
+  slow: number;
+  outcome: DecisionOutcome;
+  side?: 'LONG' | 'SHORT';
+  note?: string;
+}
+
 export interface StrategyDeployment {
   id: string;
   strategyId: string;
@@ -94,9 +128,16 @@ export interface StrategyDeployment {
   paperRule?: PaperRule;
   authorizedUntil?: number;
   lastProcessedBar?: number;
+  /** 最多开仓次数；单笔策略为 1，缺省不限 */
+  maxEntries?: number;
+  decisions?: DeploymentDecision[];
   resumedAt?: number;
   dailyPnlDate?: string;
   dailyPnlUsd?: number;
+  dayEntriesDate?: string;
+  dayEntries?: number;
+  /** 最近一次开仓或平仓时间，用于冷却 */
+  lastTradeAt?: number;
   updatedAt: number;
 }
 
@@ -131,6 +172,12 @@ export interface AiRiskGuardrails {
   maxConcurrentStrategies: number;
   maxPriceDeviationPct: number;
   symbolWhitelist: SymbolCode[];
+  /** 单个策略每日最多开仓次数，0 为不限 */
+  maxDailyEntries: number;
+  /** 开仓或平仓后，同一策略再次开仓的间隔，0 为不限 */
+  cooldownMinutes: number;
+  /** 日亏损熔断时是否同时平掉相关持仓；关闭则只暂停 */
+  closeOnDailyLoss: boolean;
 }
 
 export interface StrategyChatMessage {
